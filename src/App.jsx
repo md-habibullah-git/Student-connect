@@ -1,11 +1,12 @@
 // File Name: src/App.jsx
 import React, { useState, useEffect } from 'react';
-import { HashRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { HashRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { auth, db } from './firebase';
-import { onAuthStateChanged } from 'firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { doc, onSnapshot, collection, query, where, getDocs } from 'firebase/firestore';
 
 import Navbar from './components/Navbar';
+import DesktopSidebar from './components/DesktopSidebar';
 import AdminPanel from './components/AdminPanel';
 import GlobalAlerts from './components/GlobalAlerts';
 import Login from './pages/Login';
@@ -22,6 +23,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isApproved, setIsApproved] = useState(false);
+  const [isBlocked, setIsBlocked] = useState(false);
 
   // Core Theme State setup
   const [theme, setTheme] = useState(() => {
@@ -31,34 +33,86 @@ export default function App() {
   });
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+    let unsubscribeUser = null;
+    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      if (unsubscribeUser) {
+        unsubscribeUser();
+        unsubscribeUser = null;
+      }
       if (currentUser) {
         setUser(currentUser);
-        
-        const userRef = doc(db, "users", currentUser.uid);
-        const unsubscribeUser = onSnapshot(userRef, (docSnap) => {
-          if (docSnap.exists()) {
-            const userData = docSnap.data();
-            setIsAdmin(userData.role === "admin" || String(userData.role).toLowerCase().trim() === "admin");
-            setIsApproved(userData.approved === true || String(userData.approved).toLowerCase().trim() === "true"); 
-          } else {
-            setIsAdmin(false);
-            setIsApproved(false);
+
+        // Check blocked_users immediately
+        const contactCandidates = [
+          currentUser.email?.toLowerCase().trim(),
+          currentUser.phoneNumber?.trim()
+        ].filter(Boolean);
+
+        if (contactCandidates.length > 0) {
+          try {
+            const blockedSnap = await getDocs(
+              query(collection(db, "blocked_users"), where("contact", "in", contactCandidates))
+            );
+            if (!blockedSnap.empty) {
+              setIsBlocked(true);
+              setIsAdmin(false);
+              setIsApproved(false);
+              setLoading(false);
+              await signOut(auth).catch(() => {});
+              alert("🚫 Your account has been blocked by an administrator.");
+              return;
+            }
+          } catch {
+            // ignore query error
           }
-          setLoading(false); 
+        }
+
+        const userRef = doc(db, "users", currentUser.uid);
+        let sawExistingDoc = false;
+        unsubscribeUser = onSnapshot(userRef, (docSnap) => {
+          if (docSnap.exists()) {
+            sawExistingDoc = true;
+            const userData = docSnap.data();
+            const userIsBlocked = userData.blocked === true || userData.approved === "deleted";
+            if (userIsBlocked) {
+              setIsBlocked(true);
+              setIsAdmin(false);
+              setIsApproved(false);
+              signOut(auth).catch(() => {});
+            } else {
+              setIsBlocked(false);
+              setIsAdmin(userData.role === "admin" || String(userData.role).toLowerCase().trim() === "admin");
+              setIsApproved(true); // Instant login — no admin approval queue
+            }
+          } else {
+            if (sawExistingDoc) {
+              // User doc was deleted (e.g. blocked by admin while logged in) -> force logout immediately
+              setIsBlocked(true);
+              setIsAdmin(false);
+              setIsApproved(false);
+              signOut(auth).catch(() => {});
+            } else {
+              setIsAdmin(false);
+              setIsApproved(false);
+            }
+          }
+          setLoading(false);
         }, (error) => {
           console.error("Error fetching user role:", error);
           setLoading(false);
         });
-        return () => unsubscribeUser();
       } else {
         setUser(null);
         setIsAdmin(false);
         setIsApproved(false);
+        setIsBlocked(false);
         setLoading(false);
       }
     });
-    return () => unsubscribe();
+    return () => {
+      if (unsubscribeUser) unsubscribeUser();
+      unsubscribe();
+    };
   }, []);
   
   useEffect(() => {
@@ -111,45 +165,85 @@ export default function App() {
   }
 
   // Access validation for authorized users
-  const isAuthUser = Boolean(user && (isApproved || isAdmin));
+  const isAuthUser = Boolean(user && !isBlocked && (isApproved || isAdmin));
 
   return (
     <Router>
-      <div className="app-container" style={{ background: 'var(--fb-bg)' }}>
-        
-        {/* Render global responsive navbar component */}
-        {user && isAuthUser && <Navbar isAdmin={isAdmin} theme={theme} toggleTheme={toggleTheme} />}
+      <AppShell
+        user={user}
+        isAuthUser={isAuthUser}
+        isAdmin={isAdmin}
+        isApproved={isApproved}
+        theme={theme}
+        toggleTheme={toggleTheme}
+      />
+    </Router>
+  );
+}
 
-        {/* Global Alerts & Calling banner */}
-        {user && isAuthUser && <GlobalAlerts />}
+function AppShell({ user, isAuthUser, isAdmin, isApproved, theme, toggleTheme }) {
+  const location = useLocation();
+  const [rightChat, setRightChat] = useState(null);
+  const isMessengerRoute = location.pathname === '/messenger' || location.pathname.startsWith('/chat/');
 
-        <div className="main-content">
+  useEffect(() => {
+    if (isMessengerRoute) {
+      setRightChat(null);
+    }
+  }, [isMessengerRoute]);
+
+  return (
+    <div className="app-container" style={{ background: 'var(--fb-bg)' }}>
+
+      {/* Render global responsive navbar component */}
+      {user && isAuthUser && <Navbar isAdmin={isAdmin} theme={theme} toggleTheme={toggleTheme} />}
+
+      {/* Global Alerts & Calling banner */}
+      {user && isAuthUser && <GlobalAlerts />}
+
+      <div className={user && isAuthUser ? `main-content desktop-layout-grid ${isMessengerRoute ? 'messenger-expanded' : ''}` : 'main-content'}>
+        {user && isAuthUser && (
+          <DesktopSidebar isAdmin={isAdmin} theme={theme} toggleTheme={toggleTheme} />
+        )}
+
+        <div className="desktop-center-col">
           <Routes>
             <Route path="/" element={isAuthUser ? <Home isAdmin={isAdmin} /> : <Navigate to="/login" replace />} />
-
-            {/* Shared "Copy Link" URLs point here (/post/:postId) */}
             <Route path="/post/:postId" element={isAuthUser ? <Home isAdmin={isAdmin} /> : <Navigate to="/login" replace />} />
-
             <Route path="/messenger" element={isAuthUser ? <Messenger /> : <Navigate to="/login" replace />} />
-            <Route path="/profile" element={isAuthUser ? <Profile /> : <Navigate to="/login" replace />} />
-            <Route path="/profile/:userId" element={isAuthUser ? <Profile /> : <Navigate to="/login" replace />} />
+            <Route path="/profile" element={isAuthUser ? <Profile isAdmin={isAdmin} /> : <Navigate to="/login" replace />} />
+            <Route path="/profile/:userId" element={isAuthUser ? <Profile isAdmin={isAdmin} /> : <Navigate to="/login" replace />} />
             <Route path="/edit-profile" element={isAuthUser ? <EditProfile /> : <Navigate to="/login" replace />} />
             <Route path="/change-password" element={isAuthUser ? <ChangePassword /> : <Navigate to="/login" replace />} />
             <Route path="/chat/:receiverId/:receiverName" element={isAuthUser ? <PersonalChat /> : <Navigate to="/login" replace />} />
-            
-            {/* Global Chat and Group gateway route configuration */}
             <Route path="/chat/global/Global-Chatroom" element={isAuthUser ? <GlobalChat /> : <Navigate to="/login" replace />} />
-            
-            {/* Admin console access route dashboard */}
             <Route path="/admin" element={user && isAdmin ? <AdminPanel /> : <Navigate to="/" replace />} />
-            
-            {/* Authentication user route management entry point */}
             <Route path="/login" element={!user ? <Login /> : (isAdmin ? <Navigate to="/admin" replace /> : (isApproved ? <Navigate to="/" replace /> : <Login />))} />
             <Route path="*" element={<Navigate to="/login" replace />} />
           </Routes>
         </div>
 
+        {user && isAuthUser && !isMessengerRoute && (
+          <aside className="desktop-right-sidebar">
+            {rightChat ? (
+              <PersonalChat
+                embedded
+                chatTargetId={rightChat.uid}
+                chatTargetName={rightChat.name}
+                onBackEmbedded={() => setRightChat(null)}
+              />
+            ) : (
+              <div style={{ padding: '10px' }}>
+                <div style={{ fontSize: '13px', fontWeight: '700', color: 'var(--fb-text)', padding: '4px 6px 10px 6px', borderBottom: '1px solid var(--fb-divider)', marginBottom: '8px' }}>
+                  💬 Messenger
+                </div>
+                <Messenger embedded onSelectChat={setRightChat} />
+              </div>
+            )}
+          </aside>
+        )}
       </div>
-    </Router>
+
+    </div>
   );
 }

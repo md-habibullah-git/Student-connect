@@ -6,7 +6,7 @@ import { db, auth } from '../firebase';
 import { collection, query, where, onSnapshot, doc, orderBy, limit, getCountFromServer, Timestamp } from 'firebase/firestore';
 import { isUserOnline } from '../presence';
 
-export default function Messenger() {
+export default function Messenger({ embedded = false, onSelectChat = null }) {
   const navigate = useNavigate();
   const [users, setUsers] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
@@ -19,13 +19,10 @@ export default function Messenger() {
 
   useEffect(() => {
     const usersRef = collection(db, "users");
-    const q = query(usersRef, where("approved", "==", true));
-    
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const usersList = snapshot.docs.map(d => ({
-        id: d.id,
-        ...d.data()
-      }));
+    const unsubscribe = onSnapshot(usersRef, (snapshot) => {
+      const usersList = snapshot.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .filter(u => !u.blocked && u.approved !== "deleted" && u.name !== "Removed User");
 
       const filtered = usersList.filter(user => user.uid !== auth.currentUser?.uid);
       setUsers(filtered);
@@ -98,7 +95,11 @@ export default function Messenger() {
 
   const startChat = (user) => {
     if (user && user.uid) {
-      navigate(`/chat/${user.uid}/${encodeURIComponent(user.name || 'Student')}`);
+      if (embedded && onSelectChat) {
+        onSelectChat({ uid: user.uid, name: user.name || 'Student' });
+      } else {
+        navigate(`/chat/${user.uid}/${encodeURIComponent(user.name || 'Student')}`);
+      }
     }
   };
 
@@ -123,7 +124,7 @@ export default function Messenger() {
   const fallbackAvatar = (name) => `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(name || 'Student')}`;
 
   return (
-    <div style={{ maxWidth: '600px', margin: '0 auto', padding: '0 0 30px 0' }}>
+    <div style={{ maxWidth: embedded ? '100%' : '600px', margin: '0 auto', padding: embedded ? '0' : '0 0 30px 0' }}>
       
       {/* ── Search Bar ── */}
       <div style={{ padding: '10px 14px', backgroundColor: 'var(--fb-card)', borderBottom: '1px solid var(--fb-divider)' }}>

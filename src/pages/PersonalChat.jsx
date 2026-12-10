@@ -11,6 +11,11 @@ import {
 import { getActiveCallSession, setActiveCallSession, clearActiveCallSession, subscribeActiveCallSession } from '../callSession';
 import { sendPushNotification, sendCallNotification, sendCancelCallNotification } from '../pushNotifications';
 import { FilePicker } from '@capawesome/capacitor-file-picker';
+import {
+  uploadMediaToCloudinary,
+  deleteMediaFromCloudinary,
+  getMediaDurationSeconds
+} from '../utils/cloudinary';
 
 const rtcConfiguration = {
   iceServers: [
@@ -23,9 +28,10 @@ const rtcConfiguration = {
 };
 
 const MAX_VOICE_BASE64_LENGTH = 1100000;
-const MAX_VIDEO_BASE64_LENGTH = 1100000;
-const MAX_VIDEO_RAW_BYTES = 750000;
+const MAX_CHAT_MEDIA_BYTES = 5 * 1024 * 1024; // 5MB strict limit
+const MAX_CHAT_DURATION_SECONDS = 30; // 30s strict limit
 const MAX_RECORDING_SECONDS = 30;
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 // ✅ createdAt যেকোনো format handle করে
 const toMillis = (createdAt) => {
@@ -158,23 +164,19 @@ function VoiceMessageBubble({ src, isMe }) {
   const togglePlay = () => {
     const audioEl = audioRef.current;
     if (!audioEl) return;
-    
-    if (!audioCtxRef.current) {
-      const audioCtx = createBoostedAudioFromElement(audioEl, 10);
-      if (audioCtx) {
-        audioCtxRef.current = audioCtx;
-      }
-    }
-    
-    if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
-      audioCtxRef.current.resume();
-    }
-    
     if (isPlaying) {
       audioEl.pause();
     } else {
-      audioEl.play();
+      audioEl.play().catch(() => {});
     }
+  };
+
+  const handleSeek = (e) => {
+    const audioEl = audioRef.current;
+    if (!audioEl || !duration) return;
+    const newTime = Number(e.target.value);
+    audioEl.currentTime = newTime;
+    setCurrentTime(newTime);
   };
 
   useEffect(() => {
@@ -209,20 +211,34 @@ function VoiceMessageBubble({ src, isMe }) {
   };
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 8px', minWidth: '210px', position: 'relative', overflow: 'hidden' }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 8px', minWidth: '220px', position: 'relative', overflow: 'hidden' }}>
       <button type="button" onClick={togglePlay} style={{ width: '30px', height: '30px', borderRadius: '50%', border: 'none', cursor: 'pointer', background: isMe ? 'rgba(255,255,255,0.25)' : 'rgba(0,86,179,0.12)', color: isMe ? '#fff' : '#0056b3', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontSize: '13px' }}>
         {isPlaying ? '⏸️' : '▶️'}
       </button>
-      <canvas ref={canvasRef} width={120} height={28} style={{ flex: 1 }} />
-      <span style={{ fontSize: '10px', opacity: 0.8, flexShrink: 0, minWidth: '30px', textAlign: 'right' }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '120px' }}>
+        <canvas ref={canvasRef} width={120} height={18} style={{ width: '100%', height: '18px' }} />
+        <input
+          type="range"
+          min={0}
+          max={duration || 0}
+          step={0.1}
+          value={currentTime}
+          onChange={handleSeek}
+          title="Seek voice message"
+          style={{ width: '100%', height: '4px', accentColor: isMe ? '#ffffff' : '#0056b3', cursor: 'pointer', margin: 0 }}
+        />
+      </div>
+      <span style={{ fontSize: '10px', opacity: 0.85, flexShrink: 0, minWidth: '30px', textAlign: 'right' }}>
         {formatTime(isPlaying || currentTime > 0 ? currentTime : duration)}
       </span>
     </div>
   );
 }
 
-export default function PersonalChat() {
-  const { receiverId, receiverName } = useParams(); 
+export default function PersonalChat({ embedded = false, chatTargetId = null, chatTargetName = null, onBackEmbedded = null }) {
+  const params = useParams();
+  const receiverId = chatTargetId || params.receiverId;
+  const receiverName = chatTargetName || params.receiverName; 
   const navigate = useNavigate();
   const location = useLocation();
   const [messages, setMessages] = useState([]);
@@ -236,7 +252,10 @@ export default function PersonalChat() {
   const [isMicMuted, setIsMicMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(false);
   const [isFrontCamera, setIsFrontCamera] = useState(true);
+  const [isSpeakerOn, setIsSpeakerOn] = useState(false);
+  const [isCallConnected, setIsCallConnected] = useState(false);
   const [callDuration, setCallDuration] = useState(0);
+  const [roomReadBy, setRoomReadBy] = useState({});
   const [activeMenuId, setActiveMenuId] = useState(null);
   const [replyToMessage, setReplyToMessage] = useState(null);
 
@@ -284,7 +303,8 @@ export default function PersonalChat() {
 
   const messagesEndRef = useRef(null);
   const messagesContainerRef = useRef(null);
-  const fileInputRef = useRef(null); 
+  const fileInputRef = useRef(null);
+  const chatInputRef = useRef(null);
 
   const currentUid = auth.currentUser?.uid || "unknown_user";
   const currentUserName = auth.currentUser?.displayName || "Student";
@@ -353,15 +373,53 @@ export default function PersonalChat() {
 
     initialMessagesLoadedRef.current = false;
 
+    const roomRef = doc(db, "personal-rooms", chatRoomId);
+    const unsubscribeRoom = onSnapshot(roomRef, (roomSnap) => {
+      if (roomSnap.exists()) {
+        setRoomReadBy(roomSnap.data()?.readBy || {});
+      }
+    });
+
     const q = query(collection(db, "personal-rooms", chatRoomId, "messages"), orderBy("createdAt", "asc"));
     const unsubscribeMsg = onSnapshot(q, (snapshot) => {
-      const newMessages = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      const now = Date.now();
+      const cutoff = now - SEVEN_DAYS_MS;
+      const allDocs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+
+      // 7-day auto-deletion for old messages + Cloudinary media
+      const oldMsgs = allDocs.filter(m => {
+        const ms = toMillis(m.createdAt);
+        return ms > 0 && ms < cutoff;
+      });
+      if (oldMsgs.length > 0) {
+        oldMsgs.forEach(async (m) => {
+          try {
+            if (m.mediaPublicId) {
+              await deleteMediaFromCloudinary(m.mediaPublicId, m.mediaResourceType);
+            }
+            await deleteDoc(doc(db, "personal-rooms", chatRoomId, "messages", m.id));
+          } catch {
+            /* ignore cleanup error */
+          }
+        });
+      }
+
+      const newMessages = allDocs.filter(m => {
+        const ms = toMillis(m.createdAt);
+        return !ms || ms >= cutoff;
+      });
       setMessages(newMessages);
       scrollToBottom();
 
       const latestMsgTime = newMessages.length > 0 ? toMillis(newMessages[newMessages.length - 1].createdAt) : 0;
-      localStorage.setItem(`lastRead_personal_${chatRoomId}`, String(Math.max(Date.now(), latestMsgTime)));
+      const readAt = Math.max(Date.now(), latestMsgTime);
+      localStorage.setItem(`lastRead_personal_${chatRoomId}`, String(readAt));
       window.dispatchEvent(new CustomEvent('unreadReadUpdated'));
+
+      // Update WhatsApp-style read receipt in Firestore
+      if (currentUid && currentUid !== 'unknown_user') {
+        setDoc(roomRef, { readBy: { [currentUid]: readAt } }, { merge: true }).catch(() => {});
+      }
 
       if (initialMessagesLoadedRef.current) {
         snapshot.docChanges().forEach((change) => {
@@ -383,6 +441,7 @@ export default function PersonalChat() {
     window.addEventListener('click', handleOutsideClick);
 
     return () => { 
+      unsubscribeRoom();
       unsubscribeMsg(); 
       window.removeEventListener('click', handleOutsideClick);
     };
@@ -509,11 +568,22 @@ export default function PersonalChat() {
       }
 
       if (selectedFiles.length > 0) {
-        await Promise.all(selectedFiles.map((fileData) =>
+        const uploadedItems = await Promise.all(selectedFiles.map(async (fileData) => {
+          if (fileData.rawFile) {
+            const resourceType = fileData.type === 'video' ? 'video' : 'image';
+            const res = await uploadMediaToCloudinary(fileData.rawFile, resourceType, null, fileData.name);
+            return { url: res.url, publicId: res.publicId, resourceType: res.resourceType, type: fileData.type };
+          }
+          return { url: fileData.url, publicId: null, resourceType: null, type: fileData.type };
+        }));
+
+        await Promise.all(uploadedItems.map((item) =>
           addDoc(collection(db, "personal-rooms", chatRoomId, "messages"), {
-            text: "", 
-            fileUrl: fileData.url,
-            fileType: fileData.type,
+            text: "",
+            fileUrl: item.url,
+            mediaPublicId: item.publicId,
+            mediaResourceType: item.resourceType,
+            fileType: item.type,
             senderId: currentUid,
             senderName: currentUserName,
             senderPhoto: usersCache[currentUid] || auth.currentUser?.photoURL || "",
@@ -539,8 +609,9 @@ export default function PersonalChat() {
 
       setSelectedFiles([]); 
       setReplyToMessage(null);
-      // ✅ Reset the file input so mobile preview closes immediately
       if (fileInputRef.current) fileInputRef.current.value = '';
+      // Keep mobile keyboard open until user presses Back
+      setTimeout(() => chatInputRef.current?.focus(), 20);
     } catch (error) {
       console.error("Error sending message:", error);
     }
@@ -580,21 +651,44 @@ export default function PersonalChat() {
     }
   };
 
+  const stageChatMediaFile = async (file) => {
+    const fileName = file.name || `media-${Date.now()}`;
+    const isImage = file.type.startsWith('image/');
+    const isVideo = file.type.startsWith('video/');
+    if (!isImage && !isVideo) return;
+
+    if (file.size > MAX_CHAT_MEDIA_BYTES) {
+      alert(`⚠️ "${fileName}" exceeds the 5MB limit for chat media.`);
+      return;
+    }
+
+    if (isVideo) {
+      const duration = await getMediaDurationSeconds(file);
+      if (duration > MAX_CHAT_DURATION_SECONDS) {
+        alert(`⚠️ "${fileName}" is longer than 30 seconds. Chat videos must be under 30s.`);
+        return;
+      }
+      const previewUrl = URL.createObjectURL(file);
+      setSelectedFiles((prev) => [...prev, { id: Date.now() + Math.random(), name: fileName, url: previewUrl, rawFile: file, type: 'video' }]);
+    } else {
+      const previewUrl = URL.createObjectURL(file);
+      setSelectedFiles((prev) => [...prev, { id: Date.now() + Math.random(), name: fileName, url: previewUrl, rawFile: file, type: 'image' }]);
+    }
+  };
+
   const handleFileChange = async (e) => {
     if (window.Capacitor?.isNativePlatform?.()) {
       try {
         const result = await FilePicker.pickFiles({
-          types: ['image/*', 'video/*'],
+          types: ['*/*'],
           readData: true,
           multiple: true,
         });
-        
+
         if (result && result.files && result.files.length > 0) {
           for (const pickedFile of result.files) {
-            let blob = null;
             const fileType = pickedFile.mimeType || 'image/jpeg';
             const fileName = pickedFile.name || `file-${Date.now()}.jpg`;
-            
             if (pickedFile.data) {
               const base64Data = pickedFile.data.replace(/^data:.*;base64,/, '');
               const byteCharacters = atob(base64Data);
@@ -602,47 +696,9 @@ export default function PersonalChat() {
               for (let i = 0; i < byteCharacters.length; i++) {
                 byteNumbers[i] = byteCharacters.charCodeAt(i);
               }
-              const byteArray = new Uint8Array(byteNumbers);
-              blob = new Blob([byteArray], { type: fileType });
-            }
-            
-            if (!blob) continue;
-            
-            const file = new File([blob], fileName, { type: fileType });
-            
-            if (fileType.startsWith('image/')) {
-              const reader = new FileReader();
-              reader.onload = (event) => {
-                const img = new Image();
-                img.onload = () => {
-                  const canvas = document.createElement('canvas');
-                  const max_width = 800;
-                  const scaleResolution = max_width / img.width;
-                  canvas.width = max_width;
-                  canvas.height = img.height * scaleResolution;
-                  const ctx = canvas.getContext('2d');
-                  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                  const compressedBase64 = canvas.toDataURL('image/jpeg', 0.7);
-                  setSelectedFiles((prev) => [...prev, { id: Date.now() + Math.random(), name: fileName, url: compressedBase64, type: 'image' }]);
-                };
-                img.src = event.target.result;
-              };
-              reader.readAsDataURL(file);
-            } else if (fileType.startsWith('video/')) {
-              if (file.size > MAX_VIDEO_RAW_BYTES) {
-                alert(`⚠️ "${fileName}" is too large to send as a video message (max ~750KB). Please choose a shorter/smaller clip.`);
-                continue;
-              }
-              const reader = new FileReader();
-              reader.onload = (event) => {
-                const base64Result = event.target.result;
-                if (base64Result.length > MAX_VIDEO_BASE64_LENGTH) {
-                  alert(`⚠️ "${fileName}" is too large to send even after encoding. Please choose a shorter/smaller clip.`);
-                  return;
-                }
-                setSelectedFiles((prev) => [...prev, { id: Date.now() + Math.random(), name: fileName, url: base64Result, type: 'video' }]);
-              };
-              reader.readAsDataURL(file);
+              const blob = new Blob([new Uint8Array(byteNumbers)], { type: fileType });
+              const file = new File([blob], fileName, { type: fileType });
+              await stageChatMediaFile(file);
             }
           }
         }
@@ -651,51 +707,12 @@ export default function PersonalChat() {
       }
       return;
     }
-    
+
     if (!e.target.files || e.target.files.length === 0) return;
     const filesArray = Array.from(e.target.files);
-
-    filesArray.forEach((file) => {
-      const fileName = file.name;
-      const fileType = file.type.startsWith('image/') ? 'image' : (file.type.startsWith('video/') ? 'video' : 'file');
-
-      if (fileType === 'image') {
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          const img = new Image();
-          img.onload = () => {
-            const canvas = document.createElement('canvas');
-            const max_width = 800; 
-            const scaleResolution = max_width / img.width;
-            canvas.width = max_width;
-            canvas.height = img.height * scaleResolution;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            const compressedBase64 = canvas.toDataURL('image/jpeg', 0.7);
-            setSelectedFiles((prev) => [...prev, { id: Date.now() + Math.random(), name: fileName, url: compressedBase64, type: 'image' }]);
-          };
-          img.src = event.target.result;
-        };
-        reader.readAsDataURL(file);
-      } else if (fileType === 'video') {
-        if (file.size > MAX_VIDEO_RAW_BYTES) {
-          alert(`⚠️ "${fileName}" is too large to send as a video message (max ~750KB). Please choose a shorter/smaller clip.`);
-          return;
-        }
-
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          const base64Result = event.target.result;
-          if (base64Result.length > MAX_VIDEO_BASE64_LENGTH) {
-            alert(`⚠️ "${fileName}" is too large to send even after encoding. Please choose a shorter/smaller clip.`);
-            return;
-          }
-          setSelectedFiles((prev) => [...prev, { id: Date.now() + Math.random(), name: fileName, url: base64Result, type: 'video' }]);
-        };
-        reader.readAsDataURL(file);
-      }
-    });
-
+    for (const file of filesArray) {
+      await stageChatMediaFile(file);
+    }
     e.target.value = null;
   };
 
@@ -879,15 +896,28 @@ export default function PersonalChat() {
   const renderMessageText = (text) => {
     const urlPattern = /(https?:\/\/[^\s]+)/g;
     const parts = text.split(urlPattern);
-    return parts.map((part, i) =>
-      urlPattern.test(part) ? (
-        <a key={i} href={part} target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', textDecoration: 'underline', wordBreak: 'break-all' }}>
-          {part}
-        </a>
-      ) : (
-        <React.Fragment key={i}>{part}</React.Fragment>
-      )
-    );
+    return parts.map((part, i) => {
+      if (urlPattern.test(part)) {
+        const postMatch = part.match(/#\/post\/([a-zA-Z0-9_-]+)/);
+        if (postMatch) {
+          return (
+            <span
+              key={i}
+              onClick={(e) => { e.stopPropagation(); navigate(`/post/${postMatch[1]}`); }}
+              style={{ color: 'inherit', textDecoration: 'underline', wordBreak: 'break-all', cursor: 'pointer', fontWeight: '600' }}
+            >
+              {part}
+            </span>
+          );
+        }
+        return (
+          <a key={i} href={part} target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', textDecoration: 'underline', wordBreak: 'break-all' }}>
+            {part}
+          </a>
+        );
+      }
+      return <React.Fragment key={i}>{part}</React.Fragment>;
+    });
   };
 
   const registerPeerConnectionListeners = (pc) => {
@@ -910,19 +940,32 @@ export default function PersonalChat() {
     setIsMicMuted(false);
     setIsVideoOff(false);
     setIsFrontCamera(true);
+    setIsSpeakerOn(false);
+    setIsCallConnected(false);
     setCallDuration(0);
     clearActiveCallSession();
   };
 
   useEffect(() => {
     let timer;
-    if (inCall) {
+    if (inCall && isCallConnected) {
       timer = setInterval(() => setCallDuration(d => d + 1), 1000);
-    } else {
+    } else if (!inCall) {
       setCallDuration(0);
     }
     return () => clearInterval(timer);
-  }, [inCall]);
+  }, [inCall, isCallConnected]);
+
+  const toggleSpeaker = async () => {
+    const next = !isSpeakerOn;
+    setIsSpeakerOn(next);
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.volume = next ? 1.0 : 0.7;
+    }
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.volume = next ? 1.0 : 0.7;
+    }
+  };
 
   const formatCallDuration = (secs) => {
     const m = Math.floor(secs / 60);
@@ -1027,11 +1070,8 @@ export default function PersonalChat() {
       if (remoteVideoRef.current && remoteStreamRef.current) remoteVideoRef.current.srcObject = remoteStreamRef.current;
       if (remoteAudioRef.current && remoteStreamRef.current) {
         remoteAudioRef.current.srcObject = remoteStreamRef.current;
+        remoteAudioRef.current.volume = 0.85;
         remoteAudioRef.current.play().catch(() => {});
-        
-        if (!remoteAudioCtxRef.current) {
-          remoteAudioCtxRef.current = createBoostedAudio(remoteStreamRef.current, 10);
-        }
       }
     }
   }, [inCall]);
@@ -1114,6 +1154,7 @@ export default function PersonalChat() {
           if (!callAnsweredTimeRef.current) {
             callAnsweredTimeRef.current = new Date().getTime();
           }
+          setIsCallConnected(true);
         }
         if (data.status === 'ended') {
           cleanupCallLocally();
@@ -1195,6 +1236,7 @@ export default function PersonalChat() {
       await pc.setLocalDescription(answer);
 
       callAnsweredTimeRef.current = new Date().getTime();
+      setIsCallConnected(true);
 
       await updateDoc(callRef, {
         status: "accepted",
@@ -1336,10 +1378,16 @@ export default function PersonalChat() {
 
   return (
     <div style={{ 
-      maxWidth: '600px', margin: '0 auto -20px auto', fontFamily: 'inherit', height: 'calc(100dvh - 88px)', maxHeight: 'calc(100dvh - 88px)',
+      maxWidth: embedded ? '100%' : '600px',
+      margin: embedded ? '0' : '0 auto -20px auto',
+      fontFamily: 'inherit',
+      height: embedded ? '100%' : 'calc(100dvh - 88px)',
+      maxHeight: embedded ? '100%' : 'calc(100dvh - 88px)',
       display: 'flex', flexDirection: 'column', background: 'var(--fb-bg)', 
-      border: '1px solid var(--fb-card-border-subtle)', borderRadius: '8px', 
-      boxShadow: 'var(--fb-shadow)', overflow: 'hidden', position: 'relative'
+      border: embedded ? 'none' : '1px solid var(--fb-card-border-subtle)',
+      borderRadius: embedded ? '0' : '8px', 
+      boxShadow: embedded ? 'none' : 'var(--fb-shadow)',
+      overflow: 'hidden', position: 'relative'
     }}>
       
       <style>{`
@@ -1383,7 +1431,7 @@ export default function PersonalChat() {
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <button
-            onClick={() => navigate(-1)}
+            onClick={() => (embedded && onBackEmbedded ? onBackEmbedded() : navigate(-1))}
             style={{
               background: 'rgba(255,255,255,0.2)',
               border: 'none',
@@ -1494,7 +1542,7 @@ export default function PersonalChat() {
               <div>
                 <strong style={{ color: '#fff', fontSize: '13px', display: 'block', lineHeight: 1.2 }}>{receiverName}</strong>
                 <span style={{ color: 'rgba(255,255,255,0.75)', fontSize: '11px' }}>
-                  {activeCallType === 'video' ? '📹 Video Call' : '🎙️ Audio Call'} · {formatCallDuration(callDuration)}
+                  {activeCallType === 'video' ? '📹 Video Call' : '🎙️ Audio Call'} · {isCallConnected ? formatCallDuration(callDuration) : 'Ringing...'}
                 </span>
               </div>
             </div>
@@ -1600,6 +1648,20 @@ export default function PersonalChat() {
                 <span style={{ fontSize: '18px' }}>🔄</span>
               </button>
             )}
+
+            {/* Loudspeaker Toggle Button */}
+            <button
+              onClick={toggleSpeaker}
+              title={isSpeakerOn ? "Speaker On" : "Speaker Off"}
+              style={{
+                background: isSpeakerOn ? '#1877f2' : 'rgba(255,255,255,0.18)',
+                color: '#fff', border: 'none', width: '46px', height: '46px', borderRadius: '50%',
+                cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                transition: 'all 0.15s ease'
+              }}
+            >
+              <span style={{ fontSize: '18px' }}>{isSpeakerOn ? '🔊' : '🔈'}</span>
+            </button>
 
             {/* End Call Button */}
             <button
@@ -1712,9 +1774,21 @@ export default function PersonalChat() {
                               </p>
                             )}
 
-                            {/* ✅ Time Stamp */}
-                            <div style={{ fontSize: '10px', opacity: 0.75, textAlign: isMe ? 'right' : 'left', marginTop: '1px' }}>
-                              {timeAgo(getMsg.createdAt)}
+                            {/* ✅ Time Stamp + WhatsApp-style Read Receipts */}
+                            <div style={{ fontSize: '10px', opacity: 0.85, textAlign: isMe ? 'right' : 'left', marginTop: '2px', display: 'flex', alignItems: 'center', justifyContent: isMe ? 'flex-end' : 'flex-start', gap: '4px' }}>
+                              <span>{timeAgo(getMsg.createdAt)}</span>
+                              {isMe && !isSystem && (
+                                <span
+                                  style={{
+                                    fontWeight: 'bold',
+                                    fontSize: '11px',
+                                    color: (roomReadBy[targetUid] || 0) >= toMillis(getMsg.createdAt) ? '#7cf2ff' : 'rgba(255,255,255,0.75)'
+                                  }}
+                                  title={(roomReadBy[targetUid] || 0) >= toMillis(getMsg.createdAt) ? 'Seen' : 'Sent'}
+                                >
+                                  {(roomReadBy[targetUid] || 0) >= toMillis(getMsg.createdAt) ? '✓✓' : '✓'}
+                                </span>
+                              )}
                             </div>
                           </>
                         )}
@@ -1822,7 +1896,7 @@ export default function PersonalChat() {
                   <MicIcon />
                 </button>
 
-                <input type="text" className="dynamic-chat-input" placeholder="Aa" value={input} onChange={(e) => setInput(e.target.value)} style={{ flex: 1, padding: '8px 4px', border: 'none', outline: 'none', fontSize: '14px', background: 'transparent' }} />
+                <input ref={chatInputRef} type="text" className="dynamic-chat-input" placeholder="Aa" value={input} onChange={(e) => setInput(e.target.value)} style={{ flex: 1, padding: '8px 4px', border: 'none', outline: 'none', fontSize: '14px', background: 'transparent' }} />
                 <button type="submit" style={{ background: 'none', color: input.trim() || selectedFiles.length > 0 ? 'var(--fb-blue)' : 'var(--fb-text-muted)', border: 'none', width: '34px', height: '34px', borderRadius: '50%', cursor: 'pointer', fontSize: '16px', fontWeight: 'bold', display: 'flex', justifyContent: 'center', alignItems: 'center', flexShrink: 0 }}>➤</button>
               </div>
             )}

@@ -122,6 +122,13 @@ html, body {
   }
 }
 
+@media (min-width: 1024px) {
+  #root {
+    max-width: 100%;
+    border-inline: none;
+  }
+}
+
 a {
   color: var(--fb-blue);
   text-decoration: none;

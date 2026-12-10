@@ -3,18 +3,20 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { db, auth } from '../firebase';
-import { 
-  collection, addDoc, query, onSnapshot, doc, updateDoc, 
-  arrayUnion, arrayRemove, deleteDoc, getDocs,
-  writeBatch
+import {
+  collection, addDoc, query, onSnapshot, doc, updateDoc,
+  arrayUnion, arrayRemove, deleteDoc, getDocs, writeBatch, where, setDoc
 } from 'firebase/firestore';
 import { FilePicker } from '@capawesome/capacitor-file-picker';
+import {
+  uploadMediaToCloudinary,
+  deleteMediaFromCloudinary,
+  getMediaDurationSeconds
+} from '../utils/cloudinary';
 
-const CLOUDINARY_CLOUD_NAME = 'hvdnthrl';
-const CLOUDINARY_UPLOAD_PRESET = 'student-connect';
-const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
-
-const SEVEN_DAYS_MS = 420 * 60 * 60 * 1000;
+const MAX_POST_MEDIA_BYTES = 100 * 1024 * 1024; // 100MB
+const MAX_POST_DURATION_SEC = 5 * 60; // 5 minutes
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000; // Strictly 7 days
 
 const toMillis = (createdAt) => {
   if (!createdAt) return 0;
@@ -25,7 +27,6 @@ const toMillis = (createdAt) => {
   return 0;
 };
 
-// FB Lite Format Time Ago
 const formatPostTime = (createdAt) => {
   const ms = toMillis(createdAt);
   if (!ms) return '';
@@ -40,65 +41,93 @@ const formatPostTime = (createdAt) => {
   return new Date(ms).toLocaleDateString([], { month: 'short', day: 'numeric' });
 };
 
-function uploadMediaToCloudinary(fileOrBlob, resourceType, onProgress, fileName) {
-  return new Promise((resolve, reject) => {
-    const formData = new FormData();
-    formData.append('file', fileOrBlob);
-    formData.append('upload_preset', CLOUDINARY_UPLOAD_PRESET);
-    
-    const timestamp = Date.now();
-    const safeFileName = (fileName || 'upload').replace(/[^a-zA-Z0-9._-]/g, '_');
-    const fullPublicId = `student-connect/${timestamp}-${safeFileName}`;
-    
-    formData.append('public_id', fullPublicId);
+function PostAudioPlayer({ src }) {
+  const audioRef = useRef(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [duration, setDuration] = useState(0);
+  const [currentTime, setCurrentTime] = useState(0);
 
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/${resourceType}/upload`);
+  useEffect(() => {
+    const audioEl = new Audio(src);
+    audioEl.preload = 'metadata';
+    audioRef.current = audioEl;
 
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && onProgress) {
-        onProgress(Math.round((event.loaded / event.total) * 100));
-      }
+    const onPlay = () => setIsPlaying(true);
+    const onPause = () => setIsPlaying(false);
+    const onEnded = () => { setIsPlaying(false); setCurrentTime(0); };
+    const onLoaded = () => setDuration(audioEl.duration || 0);
+    const onTimeUpdate = () => setCurrentTime(audioEl.currentTime || 0);
+
+    audioEl.addEventListener('play', onPlay);
+    audioEl.addEventListener('pause', onPause);
+    audioEl.addEventListener('ended', onEnded);
+    audioEl.addEventListener('loadedmetadata', onLoaded);
+    audioEl.addEventListener('timeupdate', onTimeUpdate);
+
+    return () => {
+      audioEl.pause();
+      audioEl.removeEventListener('play', onPlay);
+      audioEl.removeEventListener('pause', onPause);
+      audioEl.removeEventListener('ended', onEnded);
+      audioEl.removeEventListener('loadedmetadata', onLoaded);
+      audioEl.removeEventListener('timeupdate', onTimeUpdate);
+      audioRef.current = null;
     };
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          const data = JSON.parse(xhr.responseText);
-          resolve({ 
-            url: data.secure_url, 
-            publicId: data.public_id, 
-            resourceType: data.resource_type 
-          });
-        } catch {
-          reject(new Error('Could not parse Cloudinary response'));
-        }
-      } else {
-        let message = `Upload failed (HTTP ${xhr.status})`;
-        try { message = JSON.parse(xhr.responseText)?.error?.message || message; } catch { /* ignore */ }
-        reject(new Error(message));
-      }
-    };
-    xhr.onerror = () => reject(new Error('Network error during upload'));
-    xhr.send(formData);
-  });
-}
+  }, [src]);
 
-async function deleteMediaFromCloudinary(publicId, resourceType) {
-  if (!publicId) return true;
-  
-  try {
-    const res = await fetch('/api/delete-cloudinary-media', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ publicId, resourceType }),
-    });
-    
-    const data = await res.json().catch(() => ({}));
-    return Boolean(data.success);
-  } catch (err) {
-    console.error('Delete Cloudinary error:', err);
-    return false;
-  }
+  const togglePlay = () => {
+    const audioEl = audioRef.current;
+    if (!audioEl) return;
+    if (isPlaying) audioEl.pause();
+    else audioEl.play().catch(() => {});
+  };
+
+  const handleSeek = (e) => {
+    const audioEl = audioRef.current;
+    if (!audioEl || !duration) return;
+    const newTime = Number(e.target.value);
+    audioEl.currentTime = newTime;
+    setCurrentTime(newTime);
+  };
+
+  const formatTime = (secs) => {
+    if (!isFinite(secs) || secs < 0) return '0:00';
+    return `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, '0')}`;
+  };
+
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 14px',
+      width: '100%', background: 'var(--fb-hover)', borderRadius: '8px', boxSizing: 'border-box'
+    }}>
+      <button
+        type="button"
+        onClick={togglePlay}
+        style={{
+          width: '36px', height: '36px', borderRadius: '50%', border: 'none', cursor: 'pointer',
+          background: 'var(--fb-blue)', color: '#fff', display: 'flex', alignItems: 'center',
+          justifyContent: 'center', flexShrink: 0, fontSize: '14px'
+        }}
+      >
+        {isPlaying ? '⏸' : '▶'}
+      </button>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '2px' }}>
+        <input
+          type="range"
+          min={0}
+          max={duration || 0}
+          step={0.1}
+          value={currentTime}
+          onChange={handleSeek}
+          style={{ width: '100%', accentColor: 'var(--fb-blue)', cursor: 'pointer' }}
+        />
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--fb-text-secondary)' }}>
+          <span>🎵 Audio Post</span>
+          <span>{formatTime(currentTime)} / {formatTime(duration)}</span>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export default function Home({ isAdmin }) {
@@ -116,10 +145,27 @@ export default function Home({ isAdmin }) {
   const [showPostModal, setShowPostModal] = useState(false);
   const [expandedImage, setExpandedImage] = useState(null);
   const [fileInputKey, setFileInputKey] = useState(Date.now());
-  
+
+  // Reaction Picker (Long-press / Hover on Like)
+  const [reactionPickerPostId, setReactionPickerPostId] = useState(null);
+  const longPressTimerRef = useRef(null);
+  const longPressTriggeredRef = useRef(false);
+
+  // Comment Modal
+  const [commentModalPostId, setCommentModalPostId] = useState(null);
+  const modalCommentInputRef = useRef(null);
+
+  // Reaction Viewer Modal (Screenshot 9)
+  const [reactionModalPostId, setReactionModalPostId] = useState(null);
+  const [reactionModalTab, setReactionModalTab] = useState('all'); // 'all' | 'like' | 'love' | 'wow'
+
+  // Share Menu Modal (3 Options)
+  const [shareMenuPost, setShareMenuPost] = useState(null);
+  const [showMessengerShareList, setShowMessengerShareList] = useState(false);
+  const [recentRooms, setRecentRooms] = useState([]);
+
   const lightboxHistoryPushed = useRef(false);
   const fileInputRef = useRef(null);
-  const commentInputRefs = useRef({});
 
   const videoElementsRef = useRef({});
   const activeVideoIdRef = useRef(null);
@@ -128,9 +174,6 @@ export default function Home({ isAdmin }) {
 
   const [editingComment, setEditingComment] = useState(null);
   const [usersCache, setUsersCache] = useState({});
-  const [visibleComments, setVisibleComments] = useState({});
-  const [activeReactionPopup, setActiveReactionPopup] = useState(null);
-
   const [highlightedPostId, setHighlightedPostId] = useState(null);
   const hasScrolledRef = useRef(false);
 
@@ -138,7 +181,7 @@ export default function Home({ isAdmin }) {
   const currentUserPhoto = auth.currentUser?.photoURL || usersCache[currentUid]?.photo || '';
   const currentUserName = auth.currentUser?.displayName || usersCache[currentUid]?.name || 'Student';
   const SEEN_POSTS_KEY = `seenPosts_${currentUid}`;
-  
+
   const [seenPosts] = useState(() => {
     try {
       const saved = localStorage.getItem(SEEN_POSTS_KEY);
@@ -159,38 +202,28 @@ export default function Home({ isAdmin }) {
         if (a.id === justPostedId) return -1;
         if (b.id === justPostedId) return 1;
       }
-      
       const aSeenAt = seenMap[a.id];
       const bSeenAt = seenMap[b.id];
-      
       if (!aSeenAt && bSeenAt) return -1;
       if (aSeenAt && !bSeenAt) return 1;
-      
       if (!aSeenAt && !bSeenAt) {
         return toMillis(b.createdAt) - toMillis(a.createdAt);
       }
-      
-      return aSeenAt - bSeenAt;
+      return toMillis(b.createdAt) - toMillis(a.createdAt);
     });
   };
 
   const markPostAsSeen = (postId) => {
     if (!postId || postId === justPostedIdRef.current) return;
-    
     try {
       const saved = localStorage.getItem(SEEN_POSTS_KEY);
       const currentSeen = saved ? JSON.parse(saved) : {};
-      
-      const now = Date.now();
-      const lastSeenAt = currentSeen[postId] || 0;
-      
-      if (now - lastSeenAt < 3000) return;
-      
-      currentSeen[postId] = now;
+      if (currentSeen[postId]) return;
+      currentSeen[postId] = Date.now();
       localStorage.setItem(SEEN_POSTS_KEY, JSON.stringify(currentSeen));
       seenPostsRef.current = currentSeen;
-    } catch (err) {
-      console.error('markPostAsSeen error:', err);
+    } catch {
+      /* ignore */
     }
   };
 
@@ -218,7 +251,6 @@ export default function Home({ isAdmin }) {
   const playVideo = (postId) => {
     const video = videoElementsRef.current[postId];
     if (!video) return;
-
     if (activeVideoIdRef.current === postId) {
       if (video.paused) {
         internalActionRef.current = true;
@@ -227,11 +259,9 @@ export default function Home({ isAdmin }) {
       }
       return;
     }
-
     pauseAllExcept(postId);
     applyMuteToAll(globalMutedRef.current);
     activeVideoIdRef.current = postId;
-
     internalActionRef.current = true;
     video.play().catch(() => {});
     internalActionRef.current = false;
@@ -254,16 +284,14 @@ export default function Home({ isAdmin }) {
       window.history.pushState({ lightboxOpen: true }, '');
       lightboxHistoryPushed.current = true;
       document.body.style.overflow = 'hidden';
-      
+
       const handlePopState = () => {
         if (lightboxHistoryPushed.current) {
           setExpandedImage(null);
           lightboxHistoryPushed.current = false;
         }
       };
-      
       window.addEventListener('popstate', handlePopState);
-      
       return () => {
         window.removeEventListener('popstate', handlePopState);
         document.body.style.overflow = 'auto';
@@ -314,7 +342,6 @@ export default function Home({ isAdmin }) {
     const observer = new IntersectionObserver((entries) => {
       entries.forEach(entry => {
         const target = entry.target;
-        
         if (target.classList?.contains('dynamic-post-card')) {
           if (entry.isIntersecting && entry.intersectionRatio >= 0.5) {
             const id = target.id?.replace('post-', '');
@@ -322,27 +349,19 @@ export default function Home({ isAdmin }) {
           }
           return;
         }
-        
         const postId = target.dataset?.postId;
         if (postId) {
           if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
             playVideo(postId);
-          } else {
-            if (activeVideoIdRef.current === postId) {
-              pauseVideo(postId);
-            }
+          } else if (activeVideoIdRef.current === postId) {
+            pauseVideo(postId);
           }
         }
       });
     }, { threshold: [0.5, 0.6] });
 
-    const postElements = document.querySelectorAll('.dynamic-post-card');
-    postElements.forEach(el => observer.observe(el));
-    
-    Object.values(videoElementsRef.current).forEach(v => {
-      if (v) observer.observe(v);
-    });
-
+    document.querySelectorAll('.dynamic-post-card').forEach(el => observer.observe(el));
+    Object.values(videoElementsRef.current).forEach(v => { if (v) observer.observe(v); });
     return () => observer.disconnect();
   }, [posts.length]);
 
@@ -362,50 +381,47 @@ export default function Home({ isAdmin }) {
         }
       }
     };
-
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
   }, []);
 
-  // 7-day auto-cleanup
+  // 7-day auto-cleanup (shared Cloudinary URL safe)
   useEffect(() => {
     const cleanupOldPosts = async () => {
       try {
-        const now = Date.now();
-        const cutoffTime = now - SEVEN_DAYS_MS;
-
-        const qAll = query(collection(db, "posts"));
-        const allPostsSnapshot = await getDocs(qAll);
+        const cutoffTime = Date.now() - SEVEN_DAYS_MS;
+        const allPostsSnapshot = await getDocs(query(collection(db, "posts")));
 
         const oldPosts = allPostsSnapshot.docs.filter(d => {
           const ms = toMillis(d.data().createdAt);
           return ms > 0 && ms < cutoffTime;
         });
-
         if (oldPosts.length === 0) return;
+
+        const remainingPublicIds = new Set();
+        const oldIds = new Set(oldPosts.map(p => p.id));
+        allPostsSnapshot.docs.forEach(d => {
+          if (!oldIds.has(d.id) && d.data().mediaPublicId) {
+            remainingPublicIds.add(d.data().mediaPublicId);
+          }
+        });
 
         const postsToDelete = [];
         for (const postDoc of oldPosts) {
           const data = postDoc.data();
-          if (data.mediaPublicId) {
-            const ok = await deleteMediaFromCloudinary(data.mediaPublicId, data.mediaResourceType);
-            if (ok) postsToDelete.push(postDoc);
-          } else {
-            postsToDelete.push(postDoc);
+          if (data.mediaPublicId && !remainingPublicIds.has(data.mediaPublicId)) {
+            await deleteMediaFromCloudinary(data.mediaPublicId, data.mediaResourceType);
           }
+          postsToDelete.push(postDoc);
         }
 
         if (postsToDelete.length > 0) {
           const batchSize = 500;
-          let deleted = 0;
           for (let i = 0; i < postsToDelete.length; i += batchSize) {
             const batch = writeBatch(db);
-            const chunk = postsToDelete.slice(i, i + batchSize);
-            chunk.forEach(d => batch.delete(d.ref));
+            postsToDelete.slice(i, i + batchSize).forEach(d => batch.delete(d.ref));
             await batch.commit();
-            deleted += chunk.length;
           }
-          console.log(`✅ Deleted ${deleted} old posts`);
         }
       } catch (error) {
         console.error("Cleanup Error:", error);
@@ -414,7 +430,6 @@ export default function Home({ isAdmin }) {
 
     const initialTimer = setTimeout(cleanupOldPosts, 5000);
     const hourlyInterval = setInterval(cleanupOldPosts, 60 * 60 * 1000);
-
     return () => {
       clearTimeout(initialTimer);
       clearInterval(hourlyInterval);
@@ -429,14 +444,11 @@ export default function Home({ isAdmin }) {
         const uId = data.uid || data.id || d.id;
         const uName = data.name || data.displayName || "Student";
         const uPhoto = data.photo || "";
-
         if (uId) {
           const userObj = { name: uName, photo: uPhoto };
           cache[uId] = userObj;
           cache[String(uId).trim()] = userObj;
         }
-        if (data.name) cache[data.name.trim()] = uPhoto;
-        if (data.displayName) cache[data.displayName.trim()] = uPhoto;
       });
       setUsersCache(cache);
     });
@@ -458,31 +470,80 @@ export default function Home({ isAdmin }) {
       setPosts(sortedPosts);
     });
 
-    const closePopup = () => setActiveReactionPopup(null);
-    window.addEventListener('click', closePopup);
+    const closePopups = () => setReactionPickerPostId(null);
+    window.addEventListener('click', closePopups);
 
     return () => {
       unsubscribe();
       unsubscribeUsers();
       window.removeEventListener('openPostModal', handleOpenModalEvent);
-      window.removeEventListener('click', closePopup);
+      window.removeEventListener('click', closePopups);
     };
   }, []);
+
+  // Load recent messenger rooms when Share via Messenger is opened
+  useEffect(() => {
+    if (!showMessengerShareList || !auth.currentUser?.uid) return;
+    const myUid = auth.currentUser.uid;
+    const qRooms = query(collection(db, "personal-rooms"), where("participants", "array-contains", myUid));
+    getDocs(qRooms).then((snap) => {
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      list.sort((a, b) => (b.lastMessageAt || b.lastActive || 0) - (a.lastMessageAt || a.lastActive || 0));
+      setRecentRooms(list);
+    }).catch(() => {});
+  }, [showMessengerShareList]);
+
+  const validateAndStageFile = async (file) => {
+    if (!file) return;
+    const mime = file.type || '';
+    const isImage = mime.startsWith('image/');
+    const isVideo = mime.startsWith('video/');
+    const isAudio = mime.startsWith('audio/');
+
+    if (!isImage && !isVideo && !isAudio) {
+      alert("Please select an image, video, or audio file.");
+      resetFileInput();
+      return;
+    }
+
+    if (file.size > MAX_POST_MEDIA_BYTES) {
+      alert("Media file must be under 100MB.");
+      resetFileInput();
+      return;
+    }
+
+    if (isVideo || isAudio) {
+      const durationSec = await getMediaDurationSeconds(file);
+      if (durationSec > MAX_POST_DURATION_SEC) {
+        alert("Video and audio posts must be 5 minutes or less.");
+        resetFileInput();
+        return;
+      }
+    }
+
+    const previewUrl = URL.createObjectURL(file);
+    setSelectedFile({
+      kind: isAudio ? 'audio' : isVideo ? 'video' : 'image',
+      file,
+      previewUrl,
+      fileName: file.name,
+      fileSize: file.size,
+      selectedAt: Date.now()
+    });
+  };
 
   const handleFileChange = async (e) => {
     if (window.Capacitor?.isNativePlatform?.()) {
       try {
+        // Allow both Gallery and File Manager on mobile
         const result = await FilePicker.pickFiles({
-          types: ['image/*', 'video/*'],
+          types: ['*/*'],
           readData: true,
         });
-        
         if (result && result.files && result.files.length > 0) {
           const pickedFile = result.files[0];
-          let blob = null;
           const fileType = pickedFile.mimeType || 'image/jpeg';
-          const fileName = pickedFile.name || `file-${Date.now()}.jpg`;
-          
+          const fileName = pickedFile.name || `file-${Date.now()}`;
           if (pickedFile.data) {
             const base64Data = pickedFile.data.replace(/^data:.*;base64,/, '');
             const byteCharacters = atob(base64Data);
@@ -490,93 +551,63 @@ export default function Home({ isAdmin }) {
             for (let i = 0; i < byteCharacters.length; i++) {
               byteNumbers[i] = byteCharacters.charCodeAt(i);
             }
-            const byteArray = new Uint8Array(byteNumbers);
-            blob = new Blob([byteArray], { type: fileType });
+            const blob = new Blob([new Uint8Array(byteNumbers)], { type: fileType });
+            const file = new File([blob], fileName, { type: fileType });
+            await validateAndStageFile(file);
           }
-          
-          if (!blob) return;
-          const file = new File([blob], fileName, { type: fileType });
-          
-          if (fileType.startsWith('video/') && file.size > MAX_VIDEO_BYTES) {
-            alert("Video must be under 100MB.");
-            resetFileInput();
-            return;
-          }
-          
-          const previewUrl = URL.createObjectURL(file);
-          setSelectedFile({
-            kind: fileType.startsWith('video/') ? 'video' : 'image',
-            file: file,
-            previewUrl: previewUrl,
-            fileName: fileName,
-            fileSize: file.size,
-            selectedAt: Date.now()
-          });
         }
       } catch (err) {
         console.error("File picker error:", err);
       }
       return;
     }
-    
+
     const file = e.target.files?.[0];
     if (!file) {
       setSelectedFile(null);
       return;
     }
-
-    if (file.type.startsWith('video/') && file.size > MAX_VIDEO_BYTES) {
-      alert("Video must be under 100MB.");
-      resetFileInput();
-      return;
-    }
-
-    const previewUrl = URL.createObjectURL(file);
-    setSelectedFile({
-      kind: file.type.startsWith('video/') ? 'video' : 'image',
-      file: file,
-      previewUrl: previewUrl,
-      fileName: file.name,
-      fileSize: file.size,
-      selectedAt: Date.now()
-    });
+    await validateAndStageFile(file);
   };
 
   const handlePost = async (e) => {
     e.preventDefault();
     const fileToUpload = selectedFile;
-    
     if (!text.trim() && !mediaUrl.trim() && !fileToUpload) {
-      alert("Please add some text or photo/video to post!");
+      alert("Please add some text, photo, video, or audio to post!");
       return;
     }
 
     setIsPosting(true);
     setUploadProgress(0);
-    
+
     try {
       let finalMediaUrl = mediaUrl;
       let mediaPublicId = null;
       let mediaResourceType = null;
+      let mediaKind = null;
 
       if (fileToUpload) {
-        const resourceType = fileToUpload.kind === 'video' ? 'video' : 'image';
+        // Cloudinary uses 'video' resource_type for both video & audio
+        const resourceType = (fileToUpload.kind === 'video' || fileToUpload.kind === 'audio') ? 'video' : 'image';
         const result = await uploadMediaToCloudinary(
-          fileToUpload.file, 
-          resourceType, 
+          fileToUpload.file,
+          resourceType,
           setUploadProgress,
           fileToUpload.fileName
         );
         finalMediaUrl = result.url;
         mediaPublicId = result.publicId;
         mediaResourceType = result.resourceType;
+        mediaKind = fileToUpload.kind;
       }
 
       const newPostRef = await addDoc(collection(db, "posts"), {
-        text: text,
+        text,
         mediaUrl: finalMediaUrl,
-        mediaPublicId: mediaPublicId,
-        mediaResourceType: mediaResourceType,
+        mediaPublicId,
+        mediaResourceType,
+        mediaKind,
         fileName: fileToUpload?.fileName || null,
         userName: currentUserName,
         userId: auth.currentUser?.uid,
@@ -588,7 +619,6 @@ export default function Home({ isAdmin }) {
       });
 
       justPostedIdRef.current = newPostRef.id;
-
       setText('');
       setMediaUrl('');
       resetFileInput();
@@ -607,12 +637,6 @@ export default function Home({ isAdmin }) {
         }
       }, 300);
 
-      setTimeout(() => {
-        if (justPostedIdRef.current === newPostRef.id) {
-          justPostedIdRef.current = null;
-        }
-      }, 60000);
-
       if (fileToUpload?.previewUrl && fileToUpload.previewUrl.startsWith('blob:')) {
         URL.revokeObjectURL(fileToUpload.previewUrl);
       }
@@ -624,41 +648,167 @@ export default function Home({ isAdmin }) {
     }
   };
 
-  const handleLike = async (postId, likes) => {
-    const postRef = doc(db, "posts", postId);
-    const userId = auth.currentUser?.uid;
-    if ((likes || []).includes(userId)) {
-      await updateDoc(postRef, { likes: arrayRemove(userId) });
+  // Unified reaction setter: tap Like -> toggle Like; picker -> set specific reaction cleanly
+  const applyReaction = async (post, type) => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    const postRef = doc(db, "posts", post.id);
+    const hasLike = (post.likes || []).includes(uid);
+    const hasLove = (post.loves || []).includes(uid);
+    const hasWow = (post.wows || []).includes(uid);
+
+    const updates = {};
+    if (type === 'like') {
+      if (hasLike) {
+        updates.likes = arrayRemove(uid);
+      } else {
+        updates.likes = arrayUnion(uid);
+        if (hasLove) updates.loves = arrayRemove(uid);
+        if (hasWow) updates.wows = arrayRemove(uid);
+      }
+    } else if (type === 'love') {
+      if (hasLove) {
+        updates.loves = arrayRemove(uid);
+      } else {
+        updates.loves = arrayUnion(uid);
+        if (hasLike) updates.likes = arrayRemove(uid);
+        if (hasWow) updates.wows = arrayRemove(uid);
+      }
+    } else if (type === 'wow') {
+      if (hasWow) {
+        updates.wows = arrayRemove(uid);
+      } else {
+        updates.wows = arrayUnion(uid);
+        if (hasLike) updates.likes = arrayRemove(uid);
+        if (hasLove) updates.loves = arrayRemove(uid);
+      }
+    }
+    setReactionPickerPostId(null);
+    await updateDoc(postRef, updates);
+  };
+
+  const handleRemoveUserReaction = async (post, targetUid, type) => {
+    if (!targetUid) return;
+    const postRef = doc(db, "posts", post.id);
+    if (type === 'like') await updateDoc(postRef, { likes: arrayRemove(targetUid) });
+    else if (type === 'love') await updateDoc(postRef, { loves: arrayRemove(targetUid) });
+    else if (type === 'wow') await updateDoc(postRef, { wows: arrayRemove(targetUid) });
+  };
+
+  const handleLikeTap = (post) => {
+    if (longPressTriggeredRef.current) {
+      longPressTriggeredRef.current = false;
+      return;
+    }
+    const uid = auth.currentUser?.uid;
+    const hasLove = (post.loves || []).includes(uid);
+    const hasWow = (post.wows || []).includes(uid);
+    if (hasLove) {
+      applyReaction(post, 'love');
+    } else if (hasWow) {
+      applyReaction(post, 'wow');
     } else {
-      await updateDoc(postRef, { likes: arrayUnion(userId) });
+      applyReaction(post, 'like');
     }
   };
 
-  const handleLove = async (postId, loves) => {
-    const postRef = doc(db, "posts", postId);
-    const userId = auth.currentUser?.uid;
-    if ((loves || []).includes(userId)) {
-      await updateDoc(postRef, { loves: arrayRemove(userId) });
-    } else {
-      await updateDoc(postRef, { loves: arrayUnion(userId) });
+  const startLongPress = (postId) => {
+    longPressTriggeredRef.current = false;
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTriggeredRef.current = true;
+      setReactionPickerPostId(postId);
+    }, 420);
+  };
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
     }
   };
 
-  const handleWow = async (postId, wows) => {
-    const postRef = doc(db, "posts", postId);
-    const userId = auth.currentUser?.uid;
-    if ((wows || []).includes(userId)) {
-      await updateDoc(postRef, { wows: arrayRemove(userId) });
-    } else {
-      await updateDoc(postRef, { wows: arrayUnion(userId) });
+  // Share Option 1: Share directly to user's own Profile/ID page (reuse Cloudinary URL, no re-upload)
+  const handleShareToProfile = async (post) => {
+    try {
+      await addDoc(collection(db, "posts"), {
+        text: post.text || '',
+        mediaUrl: post.mediaUrl || '',
+        mediaPublicId: post.mediaPublicId || null,
+        mediaResourceType: post.mediaResourceType || null,
+        mediaKind: post.mediaKind || null,
+        fileName: post.fileName || null,
+        userName: currentUserName,
+        userId: auth.currentUser?.uid,
+        sharedFromName: post.userName || 'Student',
+        sharedFromPostId: post.id,
+        sharedToProfileOnly: false,
+        likes: [],
+        loves: [],
+        wows: [],
+        comments: [],
+        createdAt: Date.now()
+      });
+      setShareMenuPost(null);
+      setShowMessengerShareList(false);
+      alert("✅ Post shared to your Profile!");
+    } catch (err) {
+      alert("Share failed: " + err.message);
     }
   };
 
-  const handleShare = (postId) => {
-    const shareUrl = `${window.location.origin}/post/${postId}`;
+  // Share Option 2: Copy Post Link
+  const handleCopyPostLink = (postId) => {
+    const shareUrl = `${window.location.origin}${window.location.pathname}#/post/${postId}`;
     navigator.clipboard.writeText(shareUrl)
-      .then(() => alert("Post link copied to clipboard!"))
+      .then(() => {
+        setShareMenuPost(null);
+        setShowMessengerShareList(false);
+        alert("🔗 Post link copied to clipboard!");
+      })
       .catch((err) => console.error("Copy link error:", err));
+  };
+
+  // Share Option 3: Send post link via Messenger to a friend
+  const handleSendPostToFriend = async (room) => {
+    if (!shareMenuPost || !auth.currentUser?.uid) return;
+    const myUid = auth.currentUser.uid;
+    const friendUid = (room.participants || []).find(id => id !== myUid);
+    if (!friendUid) return;
+
+    const postLink = `${window.location.origin}${window.location.pathname}#/post/${shareMenuPost.id}`;
+    const msgText = `📌 Shared a post:\n${postLink}`;
+    const now = Date.now();
+
+    try {
+      await setDoc(doc(db, "personal-rooms", room.id), {
+        roomId: room.id,
+        participants: [myUid, friendUid],
+        lastActive: now,
+        lastMessageText: '📌 Shared a post',
+        lastMessageSenderId: myUid,
+        lastMessageSenderName: currentUserName,
+        lastMessageSenderPhoto: currentUserPhoto || '',
+        lastMessageAt: now
+      }, { merge: true });
+
+      await addDoc(collection(db, "personal-rooms", room.id, "messages"), {
+        text: msgText,
+        senderId: myUid,
+        senderName: currentUserName,
+        senderPhoto: currentUserPhoto || '',
+        createdAt: now,
+        isEdited: false,
+        isDeleted: false,
+        replyTo: null
+      });
+
+      setShareMenuPost(null);
+      setShowMessengerShareList(false);
+      alert(`✅ Post sent to ${usersCache[friendUid]?.name || 'friend'}!`);
+    } catch (err) {
+      alert("Failed to send post: " + err.message);
+    }
   };
 
   const handleComment = async (e, postId) => {
@@ -677,7 +827,6 @@ export default function Home({ isAdmin }) {
       })
     });
     setCommentInput({ ...commentInput, [postId]: '' });
-    setVisibleComments(prev => ({ ...prev, [postId]: true }));
   };
 
   const handleDeleteComment = async (postId, postComments, commentIndex) => {
@@ -691,7 +840,7 @@ export default function Home({ isAdmin }) {
   const handleUpdateComment = async (postId, postComments, commentIndex, newText) => {
     if (!newText.trim()) return;
     const postRef = doc(db, "posts", postId);
-    const updatedComments = postComments.map((comment, idx) => 
+    const updatedComments = postComments.map((comment, idx) =>
       idx === commentIndex ? { ...comment, text: newText.trim() } : comment
     );
     await updateDoc(postRef, { comments: updatedComments });
@@ -699,15 +848,17 @@ export default function Home({ isAdmin }) {
   };
 
   const handleDeletePost = async (postId, mediaPublicId, mediaResourceType) => {
-    if (window.confirm("Are you sure you want to delete this post?")) {
+    if (!window.confirm("Are you sure you want to delete this post?")) return;
+    try {
       if (mediaPublicId) {
-        await deleteMediaFromCloudinary(mediaPublicId, mediaResourceType);
+        const otherRefs = posts.filter(p => p.id !== postId && p.mediaPublicId === mediaPublicId);
+        if (otherRefs.length === 0) {
+          await deleteMediaFromCloudinary(mediaPublicId, mediaResourceType);
+        }
       }
-      try {
-        await deleteDoc(doc(db, "posts", postId));
-      } catch (error) {
-        console.error('Delete error:', error);
-      }
+      await deleteDoc(doc(db, "posts", postId));
+    } catch (error) {
+      console.error('Delete error:', error);
     }
   };
 
@@ -716,7 +867,10 @@ export default function Home({ isAdmin }) {
     if (el.dataset?.retried) {
       try {
         if (post.mediaPublicId) {
-          await deleteMediaFromCloudinary(post.mediaPublicId, post.mediaResourceType);
+          const otherRefs = posts.filter(p => p.id !== post.id && p.mediaPublicId === post.mediaPublicId);
+          if (otherRefs.length === 0) {
+            await deleteMediaFromCloudinary(post.mediaPublicId, post.mediaResourceType);
+          }
         }
         await deleteDoc(doc(db, "posts", post.id));
       } catch (err) {
@@ -728,19 +882,6 @@ export default function Home({ isAdmin }) {
         const sep = post.mediaUrl?.includes('?') ? '&' : '?';
         if (el.src) el.src = `${post.mediaUrl}${sep}retry=${Date.now()}`;
       }, 3000);
-    }
-  };
-
-  const toggleCommentVisibility = (postId) => {
-    setVisibleComments(prev => ({ ...prev, [postId]: !prev[postId] }));
-  };
-
-  const toggleReactionPopup = (e, postId, type) => {
-    e.stopPropagation(); 
-    if (activeReactionPopup?.postId === postId && activeReactionPopup?.type === type) {
-      setActiveReactionPopup(null);
-    } else {
-      setActiveReactionPopup({ postId, type });
     }
   };
 
@@ -758,9 +899,22 @@ export default function Home({ isAdmin }) {
 
   const fallbackUserAvatar = (name) => `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(name || 'Student')}`;
 
+  const activeCommentPost = posts.find(p => p.id === commentModalPostId) || null;
+  const activeReactionPost = posts.find(p => p.id === reactionModalPostId) || null;
+
+  const getReactionListForModal = (post) => {
+    if (!post) return [];
+    const list = [];
+    (post.likes || []).forEach(uid => list.push({ uid, type: 'like', icon: '👍' }));
+    (post.loves || []).forEach(uid => list.push({ uid, type: 'love', icon: '❤️' }));
+    (post.wows || []).forEach(uid => list.push({ uid, type: 'wow', icon: '😍' }));
+    if (reactionModalTab === 'all') return list;
+    return list.filter(item => item.type === reactionModalTab);
+  };
+
   return (
     <div style={{ maxWidth: '600px', margin: '0 auto', paddingBottom: '30px' }}>
-      
+
       {/* ── Top FB Lite "What's on your mind?" Create Post Box ── */}
       <div className="fb-lite-card" style={{ padding: '12px 14px', marginBottom: '8px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -768,22 +922,16 @@ export default function Home({ isAdmin }) {
             src={currentUserPhoto.trim() !== '' ? currentUserPhoto : fallbackUserAvatar(currentUserName)}
             alt=""
             className="fb-avatar"
-            style={{ width: '40px', height: '40px' }}
+            style={{ width: '40px', height: '40px', cursor: 'pointer' }}
             onClick={() => navigate('/profile')}
           />
           <button
             onClick={() => setShowPostModal(true)}
             style={{
-              flex: 1,
-              textAlign: 'left',
-              padding: '10px 14px',
-              backgroundColor: 'var(--fb-input-bg)',
-              color: 'var(--fb-text-secondary)',
-              border: '1px solid var(--fb-card-border-subtle)',
-              borderRadius: '20px',
-              cursor: 'pointer',
-              fontSize: '13px',
-              outline: 'none'
+              flex: 1, textAlign: 'left', padding: '10px 14px',
+              backgroundColor: 'var(--fb-input-bg)', color: 'var(--fb-text-secondary)',
+              border: '1px solid var(--fb-card-border-subtle)', borderRadius: '20px',
+              cursor: 'pointer', fontSize: '13px', outline: 'none'
             }}
           >
             What's on your mind, {currentUserName.split(' ')[0]}?
@@ -791,11 +939,8 @@ export default function Home({ isAdmin }) {
         </div>
 
         <div style={{
-          display: 'flex',
-          borderTop: '1px solid var(--fb-divider)',
-          marginTop: '10px',
-          paddingTop: '8px',
-          justifyContent: 'space-around'
+          display: 'flex', borderTop: '1px solid var(--fb-divider)',
+          marginTop: '10px', paddingTop: '8px', justifyContent: 'space-around'
         }}>
           <button
             onClick={() => {
@@ -805,36 +950,20 @@ export default function Home({ isAdmin }) {
               }, 100);
             }}
             style={{
-              background: 'none',
-              border: 'none',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              fontSize: '13px',
-              fontWeight: '600',
-              color: 'var(--fb-text-secondary)',
-              cursor: 'pointer',
-              padding: '4px 12px',
-              borderRadius: '6px'
+              background: 'none', border: 'none', display: 'flex', alignItems: 'center',
+              gap: '6px', fontSize: '13px', fontWeight: '600',
+              color: 'var(--fb-text-secondary)', cursor: 'pointer', padding: '4px 12px', borderRadius: '6px'
             }}
           >
-            <span style={{ fontSize: '18px' }}>📷</span> Photo/Video
+            <span style={{ fontSize: '18px' }}>📷</span> Photo / Video / Audio
           </button>
-          
+
           <button
             onClick={() => navigate('/chat/global/Global-Chatroom')}
             style={{
-              background: 'none',
-              border: 'none',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              fontSize: '13px',
-              fontWeight: '600',
-              color: 'var(--fb-text-secondary)',
-              cursor: 'pointer',
-              padding: '4px 12px',
-              borderRadius: '6px'
+              background: 'none', border: 'none', display: 'flex', alignItems: 'center',
+              gap: '6px', fontSize: '13px', fontWeight: '600',
+              color: 'var(--fb-text-secondary)', cursor: 'pointer', padding: '4px 12px', borderRadius: '6px'
             }}
           >
             <span style={{ fontSize: '18px' }}>🌐</span> Live Conference
@@ -844,31 +973,29 @@ export default function Home({ isAdmin }) {
 
       {targetPostId && posts.length > 0 && !posts.some(p => p.id === targetPostId) && (
         <div style={{
-          padding: '12px 15px',
-          textAlign: 'center',
-          color: '#fa383e',
-          backgroundColor: 'var(--fb-card)',
-          border: '1px solid #fa383e',
-          borderRadius: '6px',
-          marginBottom: '10px',
-          fontSize: '13px'
+          padding: '12px 15px', textAlign: 'center', color: '#fa383e',
+          backgroundColor: 'var(--fb-card)', border: '1px solid #fa383e',
+          borderRadius: '6px', marginBottom: '10px', fontSize: '13px'
         }}>
           Post not found or has been removed.
         </div>
       )}
 
-      {/* ── Posts Stream (Natural FB Lite Flow) ── */}
+      {/* ── Posts Stream ── */}
       {posts.map(post => {
         const postAuthor = usersCache[post.userId] || { name: post.userName || 'Student', photo: '' };
-        const postAvatar = postAuthor.photo && postAuthor.photo.trim() !== '' 
-          ? postAuthor.photo 
+        const postAvatar = postAuthor.photo && postAuthor.photo.trim() !== ''
+          ? postAuthor.photo
           : fallbackUserAvatar(postAuthor.name);
-        
+
         const myUid = auth.currentUser?.uid;
         const isLiked = (post.likes || []).includes(myUid);
         const isLoved = (post.loves || []).includes(myUid);
         const isWowed = (post.wows || []).includes(myUid);
         const totalReactions = (post.likes?.length || 0) + (post.loves?.length || 0) + (post.wows?.length || 0);
+
+        const isAudioPost = post.mediaKind === 'audio' || /\.(mp3|wav|ogg|m4a|aac)(\?|$)/i.test(post.mediaUrl || '');
+        const isVideoPost = !isAudioPost && (post.mediaKind === 'video' || post.mediaResourceType === 'video' || (post.mediaUrl || '').includes('/video/') || (post.mediaUrl || '').endsWith('.mp4'));
 
         return (
           <article
@@ -877,13 +1004,8 @@ export default function Home({ isAdmin }) {
             data-post-id={post.id}
             className={`dynamic-post-card${highlightedPostId === post.id ? ' shared-highlight' : ''}`}
           >
-            {/* Header: Avatar, Name, Time, Options */}
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              padding: '12px 14px 8px 14px',
-              gap: '10px'
-            }}>
+            {/* Header */}
+            <div style={{ display: 'flex', alignItems: 'center', padding: '12px 14px 8px 14px', gap: '10px' }}>
               <img
                 src={postAvatar}
                 alt=""
@@ -897,17 +1019,17 @@ export default function Home({ isAdmin }) {
                 <strong
                   onClick={() => { if (post.userId) navigate(`/profile/${post.userId}`); }}
                   style={{
-                    display: 'block',
-                    fontSize: '14px',
-                    fontWeight: '700',
-                    color: 'var(--fb-text)',
-                    cursor: 'pointer',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap'
+                    display: 'block', fontSize: '14px', fontWeight: '700',
+                    color: 'var(--fb-text)', cursor: 'pointer', overflow: 'hidden',
+                    textOverflow: 'ellipsis', whiteSpace: 'nowrap'
                   }}
                 >
                   {postAuthor.name}
+                  {post.sharedFromName && (
+                    <span style={{ fontWeight: '400', fontSize: '12px', color: 'var(--fb-text-secondary)' }}>
+                      {' '}shared {post.sharedFromName}'s post
+                    </span>
+                  )}
                 </strong>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px', color: 'var(--fb-text-secondary)', marginTop: '1px' }}>
                   <span>{formatPostTime(post.createdAt)}</span>
@@ -920,13 +1042,8 @@ export default function Home({ isAdmin }) {
                 <button
                   onClick={() => handleDeletePost(post.id, post.mediaPublicId, post.mediaResourceType)}
                   style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--fb-text-muted)',
-                    fontSize: '13px',
-                    cursor: 'pointer',
-                    padding: '4px 8px',
-                    borderRadius: '4px'
+                    background: 'none', border: 'none', color: 'var(--fb-text-muted)',
+                    fontSize: '13px', cursor: 'pointer', padding: '4px 8px', borderRadius: '4px'
                   }}
                   title="Delete post"
                 >
@@ -935,32 +1052,28 @@ export default function Home({ isAdmin }) {
               )}
             </div>
 
-            {/* Post Content / Text */}
+            {/* Post Text */}
             {post.text && (
               <div style={{
-                padding: '4px 14px 10px 14px',
-                fontSize: '14px',
-                color: 'var(--fb-text)',
-                lineHeight: '1.5',
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-word'
+                padding: '4px 14px 10px 14px', fontSize: '14px',
+                color: 'var(--fb-text)', lineHeight: '1.5', whiteSpace: 'pre-wrap', wordBreak: 'break-word'
               }}>
                 {post.text}
               </div>
             )}
 
-            {/* Post Media (Photo or Video) */}
+            {/* Post Media */}
             {post.mediaUrl && (
               <div style={{
                 width: '100%',
-                backgroundColor: '#000000',
-                display: 'flex',
-                justifyContent: 'center',
-                alignItems: 'center',
-                overflow: 'hidden',
-                maxHeight: '520px'
+                backgroundColor: isAudioPost ? 'transparent' : '#000000',
+                padding: isAudioPost ? '0 14px 10px 14px' : 0,
+                display: 'flex', justifyContent: 'center', alignItems: 'center',
+                overflow: 'hidden', maxHeight: '520px', boxSizing: 'border-box'
               }}>
-                {post.mediaResourceType === 'video' || post.mediaUrl.includes('/video/') || post.mediaUrl.endsWith('.mp4') ? (
+                {isAudioPost ? (
+                  <PostAudioPlayer src={post.mediaUrl} />
+                ) : isVideoPost ? (
                   <video
                     ref={(el) => {
                       if (el) {
@@ -997,369 +1110,139 @@ export default function Home({ isAdmin }) {
                     alt="Post"
                     onClick={() => setExpandedImage(post.mediaUrl)}
                     onError={(e) => handleMediaError(e, post)}
-                    style={{
-                      width: '100%',
-                      maxHeight: '520px',
-                      objectFit: 'contain',
-                      cursor: 'zoom-in',
-                      display: 'block'
-                    }}
+                    style={{ width: '100%', maxHeight: '520px', objectFit: 'contain', cursor: 'zoom-in', display: 'block' }}
                   />
                 )}
               </div>
             )}
 
-            {/* Reaction Counters Summary Bar */}
+            {/* Facebook-style Action Bar: Like (tap/long-press) | Comment | Share | Reaction Summary */}
             <div style={{
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '8px 14px',
-              fontSize: '12px',
-              color: 'var(--fb-text-secondary)',
-              borderBottom: '1px solid var(--fb-divider)',
+              padding: '4px 6px',
+              borderTop: '1px solid var(--fb-divider)',
               position: 'relative'
             }}>
-              {/* Reactions (Like, Love, Wow) */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                {totalReactions > 0 ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    {(post.likes?.length || 0) > 0 && (
-                      <span
-                        onClick={(e) => toggleReactionPopup(e, post.id, "Like")}
-                        style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '2px', position: 'relative' }}
-                      >
-                        👍 {post.likes.length}
-                        {activeReactionPopup?.postId === post.id && activeReactionPopup?.type === "Like" && (
-                          <div className="inline-reaction-popup" onClick={(e) => e.stopPropagation()}>
-                            <strong style={{ borderBottom: '1px solid var(--fb-divider)', display: 'block', paddingBottom: '4px', color: 'var(--fb-blue)' }}>👍 Likes:</strong>
-                            <div style={{ marginTop: '5px', maxHeight: '120px', overflowY: 'auto' }}>
-                              {post.likes.map(uid => (
-                                <div key={uid} className="popup-user-row" onClick={() => navigate(`/profile/${uid}`)}>
-                                  <img src={usersCache[uid]?.photo || fallbackUserAvatar(usersCache[uid]?.name)} alt="" className="popup-avatar" />
-                                  <span>{usersCache[uid]?.name || "Student"}</span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </span>
-                    )}
-
-                    {(post.loves?.length || 0) > 0 && (
-                      <span
-                        onClick={(e) => toggleReactionPopup(e, post.id, "Love")}
-                        style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '2px', position: 'relative' }}
-                      >
-                        ❤️ {post.loves.length}
-                        {activeReactionPopup?.postId === post.id && activeReactionPopup?.type === "Love" && (
-                          <div className="inline-reaction-popup" onClick={(e) => e.stopPropagation()}>
-                            <strong style={{ borderBottom: '1px solid var(--fb-divider)', display: 'block', paddingBottom: '4px', color: '#f02849' }}>❤️ Loves:</strong>
-                            <div style={{ marginTop: '5px', maxHeight: '120px', overflowY: 'auto' }}>
-                              {post.loves.map(uid => (
-                                <div key={uid} className="popup-user-row" onClick={() => navigate(`/profile/${uid}`)}>
-                                  <img src={usersCache[uid]?.photo || fallbackUserAvatar(usersCache[uid]?.name)} alt="" className="popup-avatar" />
-                                  <span>{usersCache[uid]?.name || "Student"}</span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </span>
-                    )}
-
-                    {(post.wows?.length || 0) > 0 && (
-                      <span
-                        onClick={(e) => toggleReactionPopup(e, post.id, "Wow")}
-                        style={{ cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '2px', position: 'relative' }}
-                      >
-                        😍 {post.wows.length}
-                        {activeReactionPopup?.postId === post.id && activeReactionPopup?.type === "Wow" && (
-                          <div className="inline-reaction-popup" onClick={(e) => e.stopPropagation()}>
-                            <strong style={{ borderBottom: '1px solid var(--fb-divider)', display: 'block', paddingBottom: '4px', color: '#f7b125' }}>😍 Wows:</strong>
-                            <div style={{ marginTop: '5px', maxHeight: '120px', overflowY: 'auto' }}>
-                              {post.wows.map(uid => (
-                                <div key={uid} className="popup-user-row" onClick={() => navigate(`/profile/${uid}`)}>
-                                  <img src={usersCache[uid]?.photo || fallbackUserAvatar(usersCache[uid]?.name)} alt="" className="popup-avatar" />
-                                  <span>{usersCache[uid]?.name || "Student"}</span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </span>
-                    )}
-                  </div>
-                ) : (
-                  <span style={{ fontStyle: 'italic', opacity: 0.7 }}>Be the first to react</span>
-                )}
-              </div>
-
-              {/* Comments counter */}
-              <span
-                onClick={() => toggleCommentVisibility(post.id)}
-                style={{ cursor: 'pointer', userSelect: 'none' }}
+              {/* Like Button with Long-Press / Hover Reaction Picker */}
+              <div
+                style={{ flex: 1, position: 'relative' }}
+                onMouseEnter={() => setReactionPickerPostId(post.id)}
+                onMouseLeave={() => setReactionPickerPostId(null)}
               >
-                {(post.comments || []).length} comments
-              </span>
-            </div>
-
-            {/* Action Bar: Like / Love / Comment / Share Buttons */}
-            <div style={{
-              display: 'flex',
-              padding: '2px 6px',
-              borderBottom: (visibleComments[post.id] || (post.comments || []).length > 0) ? '1px solid var(--fb-divider)' : 'none'
-            }}>
-              <button
-                onClick={() => handleLike(post.id, post.likes)}
-                style={{
-                  flex: 1,
-                  background: 'none',
-                  border: 'none',
-                  padding: '8px 0',
-                  cursor: 'pointer',
-                  fontWeight: '600',
-                  color: isLiked ? 'var(--fb-blue)' : 'var(--fb-text-secondary)',
-                  fontSize: '13px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px'
-                }}
-              >
-                <span>👍</span> Like
-              </button>
-
-              <button
-                onClick={() => handleLove(post.id, post.loves)}
-                style={{
-                  flex: 1,
-                  background: 'none',
-                  border: 'none',
-                  padding: '8px 0',
-                  cursor: 'pointer',
-                  fontWeight: '600',
-                  color: isLoved ? '#f02849' : 'var(--fb-text-secondary)',
-                  fontSize: '13px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px'
-                }}
-              >
-                <span>❤️</span> Love
-              </button>
-
-              <button
-                onClick={() => handleWow(post.id, post.wows)}
-                style={{
-                  flex: 1,
-                  background: 'none',
-                  border: 'none',
-                  padding: '8px 0',
-                  cursor: 'pointer',
-                  fontWeight: '600',
-                  color: isWowed ? '#f7b125' : 'var(--fb-text-secondary)',
-                  fontSize: '13px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px'
-                }}
-              >
-                <span>😍</span> Wow
-              </button>
-
-              <button
-                onClick={() => {
-                  setVisibleComments(prev => ({ ...prev, [post.id]: true }));
-                  setTimeout(() => {
-                    if (commentInputRefs.current[post.id]) {
-                      commentInputRefs.current[post.id].focus();
-                    }
-                  }, 50);
-                }}
-                style={{
-                  flex: 1,
-                  background: 'none',
-                  border: 'none',
-                  padding: '8px 0',
-                  cursor: 'pointer',
-                  fontWeight: '600',
-                  color: 'var(--fb-text-secondary)',
-                  fontSize: '13px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px'
-                }}
-              >
-                <span>💬</span> Comment
-              </button>
-
-              <button
-                onClick={() => handleShare(post.id)}
-                style={{
-                  flex: 1,
-                  background: 'none',
-                  border: 'none',
-                  padding: '8px 0',
-                  cursor: 'pointer',
-                  fontWeight: '600',
-                  color: 'var(--fb-text-secondary)',
-                  fontSize: '13px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px'
-                }}
-              >
-                <span>🔗</span> Share
-              </button>
-            </div>
-
-            {/* Comment Composer & Comment List */}
-            <div style={{ padding: '10px 14px' }}>
-              {/* Comment Input */}
-              <form onSubmit={(e) => handleComment(e, post.id)} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <img
-                  src={currentUserPhoto.trim() !== '' ? currentUserPhoto : fallbackUserAvatar(currentUserName)}
-                  alt=""
-                  className="fb-avatar"
-                  style={{ width: '32px', height: '32px' }}
-                />
-                <div style={{ flex: 1, position: 'relative', display: 'flex', alignItems: 'center' }}>
-                  <input
-                    ref={(el) => { commentInputRefs.current[post.id] = el; }}
-                    type="text"
-                    placeholder="Write a comment..."
-                    value={commentInput[post.id] || ''}
-                    onChange={(e) => setCommentInput({ ...commentInput, [post.id]: e.target.value })}
-                    style={{
-                      width: '100%',
-                      padding: '8px 36px 8px 12px',
-                      fontSize: '13px',
-                      borderRadius: '18px',
-                      border: '1px solid var(--fb-card-border)',
-                      backgroundColor: 'var(--fb-input-bg)',
-                      color: 'var(--fb-text)',
-                      outline: 'none'
-                    }}
-                  />
-                  <button
-                    type="submit"
+                {reactionPickerPostId === post.id && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
                     style={{
                       position: 'absolute',
-                      right: '8px',
-                      background: 'none',
-                      border: 'none',
-                      color: 'var(--fb-blue)',
-                      cursor: 'pointer',
-                      fontSize: '14px',
-                      padding: '4px',
+                      bottom: '100%',
+                      left: '8px',
+                      marginBottom: '6px',
+                      backgroundColor: 'var(--fb-card)',
+                      border: '1px solid var(--fb-card-border)',
+                      borderRadius: '28px',
+                      padding: '6px 10px',
                       display: 'flex',
                       alignItems: 'center',
-                      justifyContent: 'center'
+                      gap: '10px',
+                      boxShadow: '0 4px 16px rgba(0,0,0,0.22)',
+                      zIndex: 50
                     }}
-                    title="Send comment"
                   >
-                    ➤
-                  </button>
-                </div>
-              </form>
+                    <button
+                      type="button"
+                      onClick={() => applyReaction(post, 'like')}
+                      title="Like"
+                      style={{ background: 'none', border: 'none', fontSize: '22px', cursor: 'pointer', padding: '2px', transform: isLiked ? 'scale(1.2)' : 'scale(1)' }}
+                    >
+                      👍
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyReaction(post, 'love')}
+                      title="Love"
+                      style={{ background: 'none', border: 'none', fontSize: '22px', cursor: 'pointer', padding: '2px', transform: isLoved ? 'scale(1.2)' : 'scale(1)' }}
+                    >
+                      ❤️
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyReaction(post, 'wow')}
+                      title="Wow"
+                      style={{ background: 'none', border: 'none', fontSize: '22px', cursor: 'pointer', padding: '2px', transform: isWowed ? 'scale(1.2)' : 'scale(1)' }}
+                    >
+                      😍
+                    </button>
+                  </div>
+                )}
 
-              {/* Comments List */}
-              {visibleComments[post.id] && (post.comments || []).length > 0 && (
-                <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {post.comments.map((comment, index) => {
-                    const commentUid = comment.commentUserId || "";
-                    const authorPhoto = usersCache[commentUid]?.photo || "";
-                    const authorName = usersCache[commentUid]?.name || comment.userNameRaw || comment.userName || "Student";
-                    const isMyComment = myUid === commentUid || isAdmin;
+                <button
+                  type="button"
+                  onTouchStart={() => startLongPress(post.id)}
+                  onTouchEnd={cancelLongPress}
+                  onMouseDown={() => startLongPress(post.id)}
+                  onMouseUp={cancelLongPress}
+                  onClick={(e) => { e.stopPropagation(); handleLikeTap(post); }}
+                  style={{
+                    width: '100%', background: 'none', border: 'none', padding: '8px 0', cursor: 'pointer',
+                    fontWeight: '600', fontSize: '13px',
+                    color: isLoved ? '#f02849' : isWowed ? '#f7b125' : isLiked ? 'var(--fb-blue)' : 'var(--fb-text-secondary)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px', userSelect: 'none'
+                  }}
+                >
+                  <span>{isLoved ? '❤️' : isWowed ? '😍' : '👍'}</span>
+                  <span>{isLoved ? 'Love' : isWowed ? 'Wow' : 'Like'}</span>
+                </button>
+              </div>
 
-                    return (
-                      <div key={index} className="comment-user-row">
-                        <img
-                          src={authorPhoto.trim() !== "" ? authorPhoto : fallbackUserAvatar(authorName)}
-                          alt=""
-                          className="comment-avatar"
-                          onClick={() => { if (commentUid) navigate(`/profile/${commentUid}`); }}
-                          onError={(e) => { e.target.onerror = null; e.target.src = fallbackUserAvatar(authorName); }}
-                        />
+              {/* Comment Button (opens Modal) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setCommentModalPostId(post.id);
+                  setTimeout(() => modalCommentInputRef.current?.focus(), 80);
+                }}
+                style={{
+                  flex: 1, background: 'none', border: 'none', padding: '8px 0', cursor: 'pointer',
+                  fontWeight: '600', color: 'var(--fb-text-secondary)', fontSize: '13px',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px'
+                }}
+              >
+                <span>💬</span>
+                <span>{(post.comments || []).length > 0 ? `Comment (${post.comments.length})` : 'Comment'}</span>
+              </button>
 
-                        <div className="comment-bubble">
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <strong
-                              onClick={() => { if (commentUid) navigate(`/profile/${commentUid}`); }}
-                              style={{ fontSize: '12px', color: 'var(--fb-blue)', cursor: 'pointer' }}
-                            >
-                              {authorName}
-                            </strong>
+              {/* Share Button (opens 3-option Share Menu) */}
+              <button
+                type="button"
+                onClick={() => { setShareMenuPost(post); setShowMessengerShareList(false); }}
+                style={{
+                  flex: 1, background: 'none', border: 'none', padding: '8px 0', cursor: 'pointer',
+                  fontWeight: '600', color: 'var(--fb-text-secondary)', fontSize: '13px',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px'
+                }}
+              >
+                <span>↗️</span> Share
+              </button>
 
-                            {isMyComment && (
-                              <div style={{ display: 'flex', gap: '8px', fontSize: '11px' }}>
-                                <span
-                                  onClick={() => setEditingComment({ postId: post.id, index, text: comment.text })}
-                                  style={{ color: 'var(--fb-blue)', cursor: 'pointer' }}
-                                >
-                                  Edit
-                                </span>
-                                <span
-                                  onClick={() => handleDeleteComment(post.id, post.comments, index)}
-                                  style={{ color: '#fa383e', cursor: 'pointer' }}
-                                >
-                                  Delete
-                                </span>
-                              </div>
-                            )}
-                          </div>
-
-                          {editingComment?.postId === post.id && editingComment?.index === index ? (
-                            <div style={{ marginTop: '6px', display: 'flex', gap: '6px' }}>
-                              <input
-                                type="text"
-                                value={editingComment.text}
-                                onChange={(e) => setEditingComment({ ...editingComment, text: e.target.value })}
-                                style={{
-                                  flex: 1,
-                                  padding: '4px 8px',
-                                  fontSize: '12px',
-                                  borderRadius: '4px',
-                                  border: '1px solid var(--fb-card-border)',
-                                  backgroundColor: 'var(--fb-card)',
-                                  color: 'var(--fb-text)'
-                                }}
-                              />
-                              <button
-                                onClick={() => handleUpdateComment(post.id, post.comments, index, editingComment.text)}
-                                className="fb-lite-btn fb-lite-btn-primary"
-                                style={{ padding: '2px 8px', fontSize: '11px' }}
-                              >
-                                Save
-                              </button>
-                              <button
-                                onClick={() => setEditingComment(null)}
-                                className="fb-lite-btn fb-lite-btn-secondary"
-                                style={{ padding: '2px 8px', fontSize: '11px' }}
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          ) : (
-                            <p style={{ margin: '3px 0 0 0', fontSize: '13px', color: 'var(--fb-text)', lineHeight: '1.4' }}>
-                              {comment.text}
-                            </p>
-                          )}
-
-                          <small style={{ fontSize: '10px', color: 'var(--fb-text-muted)', display: 'block', marginTop: '3px' }}>
-                            {comment.createdAt}
-                          </small>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+              {/* Reaction Summary Button (right after Share) */}
+              <button
+                type="button"
+                onClick={() => { setReactionModalPostId(post.id); setReactionModalTab('all'); }}
+                title="View reactions"
+                style={{
+                  background: 'var(--fb-hover)', border: '1px solid var(--fb-card-border-subtle)',
+                  borderRadius: '16px', padding: '5px 10px', cursor: 'pointer',
+                  fontSize: '12px', fontWeight: '700', color: 'var(--fb-text)',
+                  display: 'flex', alignItems: 'center', gap: '3px', flexShrink: 0, marginRight: '4px'
+                }}
+              >
+                {(post.likes?.length || 0) > 0 && <span>👍</span>}
+                {(post.loves?.length || 0) > 0 && <span>❤️</span>}
+                {(post.wows?.length || 0) > 0 && <span>😍</span>}
+                {totalReactions === 0 && <span style={{ opacity: 0.6 }}>👍</span>}
+                <span>{totalReactions}</span>
+              </button>
             </div>
           </article>
         );
@@ -1373,60 +1256,391 @@ export default function Home({ isAdmin }) {
         </div>
       )}
 
-      {/* ── Create Post Full Modal ── */}
-      {showPostModal && (
-        <div style={{
-          position: 'fixed',
-          top: 0,
-          left: 0,
-          width: '100%',
-          height: '100%',
-          backgroundColor: 'rgba(0,0,0,0.6)',
-          display: 'flex',
-          justifyContent: 'center',
-          alignItems: 'center',
-          zIndex: 3000,
-          padding: '10px'
-        }}>
-          <div style={{
-            backgroundColor: 'var(--fb-card)',
-            borderRadius: '8px',
-            width: '100%',
-            maxWidth: '500px',
-            boxShadow: '0 8px 30px rgba(0,0,0,0.3)',
-            overflow: 'hidden'
-          }}>
+      {/* ── Comment Popup Modal (Input pinned at top, scrollable comments below) ── */}
+      {activeCommentPost && (
+        <div
+          onClick={() => setCommentModalPostId(null)}
+          style={{
+            position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.65)',
+            display: 'flex', justifyContent: 'center', alignItems: 'center',
+            zIndex: 3500, padding: '12px'
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: 'var(--fb-card)', borderRadius: '10px',
+              width: '100%', maxWidth: '480px', maxHeight: '82vh',
+              display: 'flex', flexDirection: 'column', overflow: 'hidden',
+              boxShadow: '0 8px 30px rgba(0,0,0,0.35)'
+            }}
+          >
             {/* Modal Header */}
             <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '12px 16px',
-              borderBottom: '1px solid var(--fb-divider)'
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              padding: '12px 16px', borderBottom: '1px solid var(--fb-divider)', flexShrink: 0
             }}>
-              <strong style={{ fontSize: '16px', color: 'var(--fb-text)' }}>Create Post</strong>
+              <strong style={{ fontSize: '15px', color: 'var(--fb-text)' }}>
+                Comments ({(activeCommentPost.comments || []).length})
+              </strong>
               <button
-                onClick={closePostModal}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: 'var(--fb-text-secondary)',
-                  fontSize: '18px',
-                  cursor: 'pointer'
-                }}
+                type="button"
+                onClick={() => setCommentModalPostId(null)}
+                style={{ background: 'none', border: 'none', color: 'var(--fb-text-secondary)', fontSize: '18px', cursor: 'pointer' }}
               >
                 ✕
               </button>
             </div>
 
-            {/* Author info */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 16px 0 16px' }}>
+            {/* Pinned Comment Input at VERY TOP */}
+            <form
+              onSubmit={(e) => handleComment(e, activeCommentPost.id)}
+              style={{
+                display: 'flex', alignItems: 'center', gap: '8px',
+                padding: '10px 14px', borderBottom: '1px solid var(--fb-divider)',
+                backgroundColor: 'var(--fb-card)', flexShrink: 0
+              }}
+            >
               <img
                 src={currentUserPhoto.trim() !== '' ? currentUserPhoto : fallbackUserAvatar(currentUserName)}
                 alt=""
-                className="fb-avatar"
-                style={{ width: '40px', height: '40px' }}
+                style={{ width: '32px', height: '32px', borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }}
               />
+              <div style={{ flex: 1, position: 'relative', display: 'flex', alignItems: 'center' }}>
+                <input
+                  ref={modalCommentInputRef}
+                  type="text"
+                  placeholder="Write a comment..."
+                  value={commentInput[activeCommentPost.id] || ''}
+                  onChange={(e) => setCommentInput({ ...commentInput, [activeCommentPost.id]: e.target.value })}
+                  style={{
+                    width: '100%', padding: '8px 36px 8px 12px', fontSize: '13px',
+                    borderRadius: '18px', border: '1px solid var(--fb-card-border)',
+                    backgroundColor: 'var(--fb-input-bg)', color: 'var(--fb-text)', outline: 'none'
+                  }}
+                />
+                <button
+                  type="submit"
+                  style={{
+                    position: 'absolute', right: '8px', background: 'none', border: 'none',
+                    color: 'var(--fb-blue)', cursor: 'pointer', fontSize: '15px', padding: '4px'
+                  }}
+                >
+                  ➤
+                </button>
+              </div>
+            </form>
+
+            {/* Scrollable Comments List Underneath */}
+            <div style={{ flex: 1, overflowY: 'auto', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {(activeCommentPost.comments || []).length === 0 ? (
+                <p style={{ textAlign: 'center', color: 'var(--fb-text-secondary)', fontSize: '13px', margin: '24px 0' }}>
+                  No comments yet. Be the first to comment!
+                </p>
+              ) : (
+                activeCommentPost.comments.map((comment, index) => {
+                  const commentUid = comment.commentUserId || "";
+                  const authorPhoto = usersCache[commentUid]?.photo || "";
+                  const authorName = usersCache[commentUid]?.name || comment.userNameRaw || comment.userName || "Student";
+                  const canModify = auth.currentUser?.uid === commentUid || isAdmin;
+
+                  return (
+                    <div key={index} style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                      <img
+                        src={authorPhoto.trim() !== "" ? authorPhoto : fallbackUserAvatar(authorName)}
+                        alt=""
+                        onClick={() => { if (commentUid) { setCommentModalPostId(null); navigate(`/profile/${commentUid}`); } }}
+                        onError={(e) => { e.target.onerror = null; e.target.src = fallbackUserAvatar(authorName); }}
+                        style={{ width: '32px', height: '32px', borderRadius: '50%', objectFit: 'cover', flexShrink: 0, cursor: 'pointer' }}
+                      />
+                      <div style={{
+                        flex: 1, backgroundColor: 'var(--fb-hover)', padding: '8px 12px',
+                        borderRadius: '14px', border: '1px solid var(--fb-card-border-subtle)', minWidth: 0
+                      }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                          <strong
+                            onClick={() => { if (commentUid) { setCommentModalPostId(null); navigate(`/profile/${commentUid}`); } }}
+                            style={{ fontSize: '12px', color: 'var(--fb-blue)', cursor: 'pointer' }}
+                          >
+                            {authorName}
+                          </strong>
+                          {canModify && (
+                            <div style={{ display: 'flex', gap: '8px', fontSize: '11px', flexShrink: 0 }}>
+                              <span
+                                onClick={() => setEditingComment({ postId: activeCommentPost.id, index, text: comment.text })}
+                                style={{ color: 'var(--fb-blue)', cursor: 'pointer' }}
+                              >
+                                Edit
+                              </span>
+                              <span
+                                onClick={() => handleDeleteComment(activeCommentPost.id, activeCommentPost.comments, index)}
+                                style={{ color: '#fa383e', cursor: 'pointer' }}
+                              >
+                                Delete
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        {editingComment?.postId === activeCommentPost.id && editingComment?.index === index ? (
+                          <div style={{ marginTop: '6px', display: 'flex', gap: '6px' }}>
+                            <input
+                              type="text"
+                              value={editingComment.text}
+                              onChange={(e) => setEditingComment({ ...editingComment, text: e.target.value })}
+                              style={{
+                                flex: 1, padding: '4px 8px', fontSize: '12px', borderRadius: '4px',
+                                border: '1px solid var(--fb-card-border)', backgroundColor: 'var(--fb-card)', color: 'var(--fb-text)'
+                              }}
+                            />
+                            <button onClick={() => handleUpdateComment(activeCommentPost.id, activeCommentPost.comments, index, editingComment.text)} className="fb-lite-btn fb-lite-btn-primary" style={{ padding: '2px 8px', fontSize: '11px' }}>Save</button>
+                            <button onClick={() => setEditingComment(null)} className="fb-lite-btn fb-lite-btn-secondary" style={{ padding: '2px 8px', fontSize: '11px' }}>Cancel</button>
+                          </div>
+                        ) : (
+                          <p style={{ margin: '3px 0 0 0', fontSize: '13px', color: 'var(--fb-text)', lineHeight: '1.4', wordBreak: 'break-word' }}>
+                            {comment.text}
+                          </p>
+                        )}
+                        <small style={{ fontSize: '10px', color: 'var(--fb-text-muted)', display: 'block', marginTop: '3px' }}>
+                          {comment.createdAt}
+                        </small>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Reaction Viewer Modal (Screenshot 9 style: All | 👍 | ❤️ | 😍 inline tabs, icon on right, no Add friend) ── */}
+      {activeReactionPost && (
+        <div
+          onClick={() => setReactionModalPostId(null)}
+          style={{
+            position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.65)',
+            display: 'flex', justifyContent: 'center', alignItems: 'center',
+            zIndex: 3500, padding: '12px'
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: 'var(--fb-card)', borderRadius: '10px',
+              width: '100%', maxWidth: '420px', maxHeight: '75vh',
+              display: 'flex', flexDirection: 'column', overflow: 'hidden',
+              boxShadow: '0 8px 30px rgba(0,0,0,0.35)'
+            }}
+          >
+            {/* Inline Tabs Header */}
+            <div style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              padding: '8px 12px', borderBottom: '1px solid var(--fb-divider)', gap: '4px'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: 1 }}>
+                {[
+                  { key: 'all', label: `All (${(activeReactionPost.likes?.length || 0) + (activeReactionPost.loves?.length || 0) + (activeReactionPost.wows?.length || 0)})` },
+                  { key: 'like', label: `👍 ${activeReactionPost.likes?.length || 0}` },
+                  { key: 'love', label: `❤️ ${activeReactionPost.loves?.length || 0}` },
+                  { key: 'wow', label: `😍 ${activeReactionPost.wows?.length || 0}` },
+                ].map(tab => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setReactionModalTab(tab.key)}
+                    style={{
+                      background: 'none', border: 'none', padding: '6px 8px', cursor: 'pointer',
+                      fontSize: '13px', fontWeight: '700',
+                      color: reactionModalTab === tab.key ? 'var(--fb-blue)' : 'var(--fb-text-secondary)',
+                      borderBottom: reactionModalTab === tab.key ? '2px solid var(--fb-blue)' : '2px solid transparent'
+                    }}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setReactionModalPostId(null)}
+                style={{ background: 'none', border: 'none', color: 'var(--fb-text-secondary)', fontSize: '18px', cursor: 'pointer', padding: '4px' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Reacted Users List */}
+            <div style={{ flex: 1, overflowY: 'auto', padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {getReactionListForModal(activeReactionPost).length === 0 ? (
+                <p style={{ textAlign: 'center', color: 'var(--fb-text-secondary)', fontSize: '13px', margin: '24px 0' }}>
+                  No reactions yet.
+                </p>
+              ) : (
+                getReactionListForModal(activeReactionPost).map((item, idx) => {
+                  const u = usersCache[item.uid] || { name: 'Student', photo: '' };
+                  const avatar = u.photo && u.photo.trim() !== '' ? u.photo : fallbackUserAvatar(u.name);
+                  const canDeleteReaction = item.uid === auth.currentUser?.uid || isAdmin;
+                  return (
+                    <div
+                      key={`${item.uid}-${item.type}-${idx}`}
+                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}
+                    >
+                      <div
+                        onClick={() => { setReactionModalPostId(null); navigate(`/profile/${item.uid}`); }}
+                        style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', flex: 1, minWidth: 0 }}
+                      >
+                        <img
+                          src={avatar}
+                          alt=""
+                          style={{ width: '38px', height: '38px', borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }}
+                          onError={(e) => { e.target.onerror = null; e.target.src = fallbackUserAvatar(u.name); }}
+                        />
+                        <strong style={{ fontSize: '14px', color: 'var(--fb-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {u.name}
+                        </strong>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                        <span style={{ fontSize: '20px' }}>{item.icon}</span>
+                        {canDeleteReaction && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveUserReaction(activeReactionPost, item.uid, item.type)}
+                            title="Remove reaction"
+                            style={{ background: 'none', border: 'none', color: '#fa383e', cursor: 'pointer', fontSize: '13px', fontWeight: 'bold' }}
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Share Menu Modal (3 Options: Share to Profile, Copy Link, Share via Messenger) ── */}
+      {shareMenuPost && (
+        <div
+          onClick={() => { setShareMenuPost(null); setShowMessengerShareList(false); }}
+          style={{
+            position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.65)',
+            display: 'flex', justifyContent: 'center', alignItems: 'center',
+            zIndex: 3500, padding: '12px'
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: 'var(--fb-card)', borderRadius: '10px',
+              width: '100%', maxWidth: '380px', overflow: 'hidden',
+              boxShadow: '0 8px 30px rgba(0,0,0,0.35)'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--fb-divider)' }}>
+              <strong style={{ fontSize: '15px', color: 'var(--fb-text)' }}>
+                {showMessengerShareList ? 'Send to Friend' : 'Share Post'}
+              </strong>
+              <button
+                type="button"
+                onClick={() => { setShareMenuPost(null); setShowMessengerShareList(false); }}
+                style={{ background: 'none', border: 'none', color: 'var(--fb-text-secondary)', fontSize: '18px', cursor: 'pointer' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {!showMessengerShareList ? (
+              <div style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => handleShareToProfile(shareMenuPost)}
+                  className="fb-lite-btn fb-lite-btn-primary"
+                  style={{ width: '100%', justifyContent: 'flex-start', padding: '11px 14px', fontSize: '14px' }}
+                >
+                  <span>🪪</span> Share to My Profile
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCopyPostLink(shareMenuPost.id)}
+                  className="fb-lite-btn fb-lite-btn-secondary"
+                  style={{ width: '100%', justifyContent: 'flex-start', padding: '11px 14px', fontSize: '14px' }}
+                >
+                  <span>🔗</span> Copy Post Link
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowMessengerShareList(true)}
+                  className="fb-lite-btn fb-lite-btn-secondary"
+                  style={{ width: '100%', justifyContent: 'flex-start', padding: '11px 14px', fontSize: '14px' }}
+                >
+                  <span>💬</span> Share via Messenger
+                </button>
+              </div>
+            ) : (
+              <div style={{ padding: '10px 14px', maxHeight: '320px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {recentRooms.length === 0 ? (
+                  <p style={{ textAlign: 'center', color: 'var(--fb-text-secondary)', fontSize: '13px', margin: '20px 0' }}>
+                    No recent conversations found.
+                  </p>
+                ) : (
+                  recentRooms.map(room => {
+                    const friendUid = (room.participants || []).find(id => id !== auth.currentUser?.uid);
+                    const friend = usersCache[friendUid] || { name: 'Student', photo: '' };
+                    const avatar = friend.photo && friend.photo.trim() !== '' ? friend.photo : fallbackUserAvatar(friend.name);
+                    return (
+                      <button
+                        key={room.id}
+                        type="button"
+                        onClick={() => handleSendPostToFriend(room)}
+                        className="fb-lite-btn fb-lite-btn-secondary"
+                        style={{ width: '100%', justifyContent: 'space-between', padding: '8px 12px' }}
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                          <img src={avatar} alt="" style={{ width: '32px', height: '32px', borderRadius: '50%', objectFit: 'cover' }} />
+                          <strong>{friend.name}</strong>
+                        </span>
+                        <span style={{ color: 'var(--fb-blue)', fontSize: '12px' }}>Send ➤</span>
+                      </button>
+                    );
+                  })
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowMessengerShareList(false)}
+                  style={{ background: 'none', border: 'none', color: 'var(--fb-blue)', cursor: 'pointer', fontSize: '13px', marginTop: '6px' }}
+                >
+                  ← Back
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── Create Post Full Modal ── */}
+      {showPostModal && (
+        <div style={{
+          position: 'fixed', top: 0, left: 0, width: '100%', height: '100%',
+          backgroundColor: 'rgba(0,0,0,0.6)', display: 'flex',
+          justifyContent: 'center', alignItems: 'center', zIndex: 3000, padding: '10px'
+        }}>
+          <div style={{
+            backgroundColor: 'var(--fb-card)', borderRadius: '8px',
+            width: '100%', maxWidth: '500px', boxShadow: '0 8px 30px rgba(0,0,0,0.3)', overflow: 'hidden'
+          }}>
+            <div style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              padding: '12px 16px', borderBottom: '1px solid var(--fb-divider)'
+            }}>
+              <strong style={{ fontSize: '16px', color: 'var(--fb-text)' }}>Create Post</strong>
+              <button onClick={closePostModal} style={{ background: 'none', border: 'none', color: 'var(--fb-text-secondary)', fontSize: '18px', cursor: 'pointer' }}>✕</button>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 16px 0 16px' }}>
+              <img src={currentUserPhoto.trim() !== '' ? currentUserPhoto : fallbackUserAvatar(currentUserName)} alt="" className="fb-avatar" style={{ width: '40px', height: '40px' }} />
               <div>
                 <strong style={{ fontSize: '14px', color: 'var(--fb-text)' }}>{currentUserName}</strong>
                 <div style={{ fontSize: '11px', color: 'var(--fb-text-secondary)' }}>🌐 Campus Public Feed</div>
@@ -1440,15 +1654,9 @@ export default function Home({ isAdmin }) {
                 placeholder="What's on your mind?"
                 autoFocus
                 style={{
-                  width: '100%',
-                  minHeight: '100px',
-                  border: 'none',
-                  outline: 'none',
-                  resize: 'vertical',
-                  fontSize: '15px',
-                  color: 'var(--fb-text)',
-                  backgroundColor: 'transparent',
-                  fontFamily: 'inherit'
+                  width: '100%', minHeight: '100px', border: 'none', outline: 'none',
+                  resize: 'vertical', fontSize: '15px', color: 'var(--fb-text)',
+                  backgroundColor: 'transparent', fontFamily: 'inherit'
                 }}
               />
 
@@ -1456,53 +1664,35 @@ export default function Home({ isAdmin }) {
                 type="text"
                 value={mediaUrl}
                 onChange={e => setMediaUrl(e.target.value)}
-                placeholder="Or paste image/video URL (optional)"
+                placeholder="Or paste image/video/audio URL (optional)"
                 style={{
-                  width: '100%',
-                  padding: '8px 10px',
-                  borderRadius: '6px',
-                  border: '1px solid var(--fb-card-border)',
-                  backgroundColor: 'var(--fb-input-bg)',
-                  color: 'var(--fb-text)',
-                  fontSize: '13px',
-                  outline: 'none',
-                  marginBottom: '10px'
+                  width: '100%', padding: '8px 10px', borderRadius: '6px',
+                  border: '1px solid var(--fb-card-border)', backgroundColor: 'var(--fb-input-bg)',
+                  color: 'var(--fb-text)', fontSize: '13px', outline: 'none', marginBottom: '10px'
                 }}
               />
 
-              {/* Upload Box */}
+              {/* Upload Box — allows Gallery & File Manager on mobile */}
               <div style={{
-                border: '1px dashed var(--fb-card-border)',
-                borderRadius: '8px',
-                padding: '12px',
-                textAlign: 'center',
-                backgroundColor: 'var(--fb-hover)',
-                marginBottom: '14px'
+                border: '1px dashed var(--fb-card-border)', borderRadius: '8px',
+                padding: '12px', textAlign: 'center', backgroundColor: 'var(--fb-hover)', marginBottom: '14px'
               }}>
                 {window.Capacitor?.isNativePlatform?.() ? (
-                  <button
-                    type="button"
-                    onClick={handleFileChange}
-                    className="fb-lite-btn fb-lite-btn-primary"
-                  >
-                    📁 Choose Photo or Video
+                  <button type="button" onClick={handleFileChange} className="fb-lite-btn fb-lite-btn-primary">
+                    📁 Choose Photo, Video or Audio
                   </button>
                 ) : (
                   <>
-                    <label
-                      htmlFor="file-upload-web"
-                      className="fb-lite-btn fb-lite-btn-primary"
-                      style={{ cursor: 'pointer' }}
-                    >
-                      📁 Upload Photo or Video
+                    <label htmlFor="file-upload-web" className="fb-lite-btn fb-lite-btn-primary" style={{ cursor: 'pointer' }}>
+                      📁 Upload Photo, Video or Audio (Gallery / File Manager)
                     </label>
-                    <input 
+                    <input
                       id="file-upload-web"
                       key={fileInputKey}
                       ref={fileInputRef}
                       type="file"
-                      accept="image/*,video/*"
-                      onChange={handleFileChange} 
+                      accept="*/*"
+                      onChange={handleFileChange}
                       style={{ display: 'none' }}
                     />
                   </>
@@ -1514,6 +1704,12 @@ export default function Home({ isAdmin }) {
                     <small style={{ display: 'block', color: 'var(--fb-green)', fontSize: '11px', marginTop: '4px' }}>✓ {selectedFile.fileName} ready</small>
                   </div>
                 )}
+                {selectedFile?.kind === 'audio' && selectedFile.previewUrl && (
+                  <div style={{ marginTop: '10px' }}>
+                    <PostAudioPlayer src={selectedFile.previewUrl} />
+                    <small style={{ display: 'block', color: 'var(--fb-green)', fontSize: '11px', marginTop: '4px' }}>✓ {selectedFile.fileName} ready</small>
+                  </div>
+                )}
                 {selectedFile?.kind === 'image' && selectedFile.previewUrl && (
                   <div style={{ marginTop: '10px', textAlign: 'center' }}>
                     <img src={selectedFile.previewUrl} alt="Preview" style={{ width: '120px', height: '100px', objectFit: 'cover', borderRadius: '6px' }} />
@@ -1522,7 +1718,7 @@ export default function Home({ isAdmin }) {
                 )}
                 {isPosting && selectedFile && (
                   <div style={{ marginTop: '8px', fontSize: '12px', color: 'var(--fb-blue)', fontWeight: 'bold' }}>
-                    Uploading to server... {uploadProgress}%
+                    Uploading to Cloudinary... {uploadProgress}%
                   </div>
                 )}
               </div>
@@ -1531,13 +1727,7 @@ export default function Home({ isAdmin }) {
                 type="submit"
                 disabled={isPosting}
                 className="fb-lite-btn fb-lite-btn-primary"
-                style={{
-                  width: '100%',
-                  padding: '10px',
-                  fontSize: '14px',
-                  fontWeight: '700',
-                  opacity: isPosting ? 0.7 : 1
-                }}
+                style={{ width: '100%', padding: '10px', fontSize: '14px', fontWeight: '700', opacity: isPosting ? 0.7 : 1 }}
               >
                 {isPosting ? `Posting (${uploadProgress}%)...` : 'Post'}
               </button>
@@ -1551,17 +1741,9 @@ export default function Home({ isAdmin }) {
         <div
           onClick={closeLightbox}
           style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            width: '100%',
-            height: '100%',
-            backgroundColor: 'rgba(0,0,0,0.92)',
-            zIndex: 4000,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'zoom-out'
+            position: 'fixed', top: 0, left: 0, width: '100%', height: '100%',
+            backgroundColor: 'rgba(0,0,0,0.92)', zIndex: 4000,
+            display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'zoom-out'
           }}
         >
           <img
@@ -1573,20 +1755,10 @@ export default function Home({ isAdmin }) {
           <button
             onClick={closeLightbox}
             style={{
-              position: 'absolute',
-              top: '16px',
-              right: '16px',
-              background: 'rgba(255,255,255,0.2)',
-              border: 'none',
-              color: '#ffffff',
-              fontSize: '20px',
-              width: '36px',
-              height: '36px',
-              borderRadius: '50%',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center'
+              position: 'absolute', top: '16px', right: '16px',
+              background: 'rgba(255,255,255,0.2)', border: 'none', color: '#ffffff',
+              fontSize: '20px', width: '36px', height: '36px', borderRadius: '50%',
+              cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center'
             }}
           >
             ✕

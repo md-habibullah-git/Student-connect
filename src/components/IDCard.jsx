@@ -87,7 +87,7 @@ export default function IDCard({ userData }) {
             
             <div className="card-footer">
               <img
-                src={`https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=${encodeURIComponent(user.uid || 'student-connect')}`}
+                src={`https://api.qrserver.com/v1/create-qr-code/?size=100x100&data=${encodeURIComponent(`${window.location.origin}${window.location.pathname}#/profile/${profileUniqueId}`)}`}
                 alt="QR Code"
                 className="qr-code"
                 onError={(e) => { e.target.onerror = null; e.target.style.display = 'none'; }}

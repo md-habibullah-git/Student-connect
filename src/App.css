@@ -16,6 +16,60 @@
   padding-bottom: 20px;
 }
 
+/* Desktop 3-Column Layout */
+.desktop-left-sidebar,
+.desktop-right-sidebar {
+  display: none;
+}
+
+.desktop-sidebar-btn:hover {
+  background-color: var(--fb-hover) !important;
+}
+
+@media (min-width: 1024px) {
+  .desktop-layout-grid {
+    display: grid;
+    grid-template-columns: 260px minmax(0, 1fr) 360px;
+    gap: 16px;
+    max-width: 1440px;
+    width: 100%;
+    margin: 0 auto;
+    padding: 12px 16px 0 16px;
+    align-items: start;
+    box-sizing: border-box;
+  }
+
+  .desktop-layout-grid.messenger-expanded {
+    grid-template-columns: 260px minmax(0, 1fr);
+  }
+
+  .desktop-left-sidebar {
+    display: block;
+    position: sticky;
+    top: 98px;
+    max-height: calc(100dvh - 108px);
+    overflow-y: auto;
+  }
+
+  .desktop-center-col {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .desktop-right-sidebar {
+    display: block;
+    position: sticky;
+    top: 98px;
+    height: calc(100dvh - 108px);
+    background: var(--fb-card);
+    border: 1px solid var(--fb-card-border-subtle);
+    border-radius: 8px;
+    box-shadow: var(--fb-shadow);
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+}
+
 /* Post card transitions */
 .dynamic-post-card {
   background-color: var(--fb-card);

@@ -506,26 +506,7 @@ export default function Navbar({ isAdmin, theme, toggleTheme }) {
           )}
         </Link>
 
-        {/* Tab 3: Global Room / Conference */}
-        <Link
-          to="/chat/global/Global-Chatroom"
-          style={{
-            flex: 1,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: isGlobalRoom ? (theme === 'dark' ? '#2d88ff' : '#1877f2') : (theme === 'dark' ? '#b0b3b8' : '#65676b'),
-            borderBottom: isGlobalRoom ? `3px solid ${theme === 'dark' ? '#2d88ff' : '#1877f2'}` : '3px solid transparent',
-            textDecoration: 'none',
-            fontSize: '18px',
-            position: 'relative'
-          }}
-          title="Campus Global Conference"
-        >
-          <span style={{ fontSize: '19px' }}>🌐</span>
-        </Link>
-
-        {/* Tab 4: Student ID Profile */}
+        {/* Tab 3: User Profile / ID Card & Posts (replaces Global Room icon) */}
         <Link
           to="/profile"
           style={{
@@ -539,7 +520,7 @@ export default function Navbar({ isAdmin, theme, toggleTheme }) {
             fontSize: '18px',
             position: 'relative'
           }}
-          title="Student ID Profile"
+          title="My Profile & 3D ID Card"
         >
           <span style={{ fontSize: '19px' }}>🪪</span>
         </Link>

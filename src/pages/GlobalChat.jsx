@@ -122,9 +122,8 @@ function RemoteVideoTile({ stream, label }) {
     }
     if (audioRef.current) {
       audioRef.current.srcObject = stream;
-      audioRef.current.volume = 1.0;
+      audioRef.current.volume = 0.85;
       audioRef.current.play().catch(() => {});
-      audioCtxRef.current = createBoostedAudio(stream, 10);
     }
     return () => {
       if (audioCtxRef.current) {
@@ -150,9 +149,8 @@ function RemoteAudioTile({ stream }) {
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.srcObject = stream;
-      audioRef.current.volume = 1.0;
+      audioRef.current.volume = 0.85;
       audioRef.current.play().catch(() => {});
-      audioCtxRef.current = createBoostedAudio(stream, 10);
     }
     return () => {
       if (audioCtxRef.current) {
@@ -241,15 +239,16 @@ function VoiceMessageBubble({ src, isMe }) {
   const togglePlay = () => {
     const audioEl = audioRef.current;
     if (!audioEl) return;
-    if (!audioCtxRef.current) {
-      const audioCtx = createBoostedAudioFromElement(audioEl, 10);
-      if (audioCtx) audioCtxRef.current = audioCtx;
-    }
-    if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
-      audioCtxRef.current.resume();
-    }
     if (isPlaying) audioEl.pause();
-    else audioEl.play();
+    else audioEl.play().catch(() => {});
+  };
+
+  const handleSeek = (e) => {
+    const audioEl = audioRef.current;
+    if (!audioEl || !duration) return;
+    const newTime = Number(e.target.value);
+    audioEl.currentTime = newTime;
+    setCurrentTime(newTime);
   };
 
   useEffect(() => {
@@ -284,12 +283,24 @@ function VoiceMessageBubble({ src, isMe }) {
   };
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 8px', minWidth: '210px', position: 'relative', overflow: 'hidden' }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '4px 8px', minWidth: '220px', position: 'relative', overflow: 'hidden' }}>
       <button type="button" onClick={togglePlay} style={{ width: '30px', height: '30px', borderRadius: '50%', border: 'none', cursor: 'pointer', background: isMe ? 'rgba(255,255,255,0.25)' : 'rgba(0,86,179,0.12)', color: isMe ? '#fff' : '#0056b3', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontSize: '13px' }}>
         {isPlaying ? '⏸️' : '▶️'}
       </button>
-      <canvas ref={canvasRef} width={120} height={28} style={{ flex: 1 }} />
-      <span style={{ fontSize: '10px', opacity: 0.8, flexShrink: 0, minWidth: '30px', textAlign: 'right' }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '2px', minWidth: '120px' }}>
+        <canvas ref={canvasRef} width={120} height={18} style={{ width: '100%', height: '18px' }} />
+        <input
+          type="range"
+          min={0}
+          max={duration || 0}
+          step={0.1}
+          value={currentTime}
+          onChange={handleSeek}
+          title="Seek voice message"
+          style={{ width: '100%', height: '4px', accentColor: isMe ? '#ffffff' : '#0056b3', cursor: 'pointer', margin: 0 }}
+        />
+      </div>
+      <span style={{ fontSize: '10px', opacity: 0.85, flexShrink: 0, minWidth: '30px', textAlign: 'right' }}>
         {formatTime(isPlaying || currentTime > 0 ? currentTime : duration)}
       </span>
     </div>
@@ -342,6 +353,7 @@ export default function GlobalChat() {
   const messagesEndRef = useRef(null);
   const messagesContainerRef = useRef(null);
   const fileInputRef = useRef(null);
+  const chatInputRef = useRef(null);
   const inCallRef = useRef(false);
   const localVideoRef = useRef(null);
   const sessionRef = useRef(null);
@@ -569,6 +581,7 @@ export default function GlobalChat() {
 
       setSelectedFiles([]);
       setReplyToMessage(null);
+      setTimeout(() => chatInputRef.current?.focus(), 20);
     } catch (error) {
       console.error("Error sending message:", error);
     }
@@ -1749,7 +1762,7 @@ export default function GlobalChat() {
                 <button type="button" onClick={startRecording} title="Record a voice message" style={{ background: 'none', color: 'var(--fb-blue)', border: 'none', width: '32px', height: '32px', borderRadius: '50%', cursor: 'pointer', display: 'flex', justifyContent: 'center', alignItems: 'center', marginRight: '4px', flexShrink: 0 }}>
                   <MicIcon />
                 </button>
-                <input type="text" className="dynamic-chat-input" placeholder="Aa" value={input} onChange={(e) => setInput(e.target.value)} style={{ flex: 1, padding: '8px 4px', border: 'none', outline: 'none', fontSize: '14px', background: 'transparent' }} />
+                <input ref={chatInputRef} type="text" className="dynamic-chat-input" placeholder="Aa" value={input} onChange={(e) => setInput(e.target.value)} style={{ flex: 1, padding: '8px 4px', border: 'none', outline: 'none', fontSize: '14px', background: 'transparent' }} />
                 <button type="submit" style={{ background: 'none', color: input.trim() || selectedFiles.length > 0 ? 'var(--fb-blue)' : 'var(--fb-text-muted)', border: 'none', width: '34px', height: '34px', borderRadius: '50%', cursor: 'pointer', fontSize: '16px', fontWeight: 'bold', display: 'flex', justifyContent: 'center', alignItems: 'center', flexShrink: 0 }}>➤</button>
               </div>
             )}
