@@ -17,7 +17,7 @@ const toMillis = (createdAt) => {
   return 0;
 };
 
-export default function Profile({ isAdmin = false }) {
+export default function Profile({ isAdmin = false, showAll = false }) {
   const { userId } = useParams();
   const navigate = useNavigate();
   const [profiles, setProfiles] = useState([]);
@@ -67,8 +67,10 @@ export default function Profile({ isAdmin = false }) {
             idNoField.includes(searchKey);
         });
         setProfiles(matched);
+      } else if (showAll) {
+        setProfiles(activeProfiles);
       } else {
-        // Default Profile/ID tab shows the current user's profile at the top
+        // Default Personal Profile & Posts tab shows the current user's profile
         const myUid = auth.currentUser?.uid;
         const myProfile = activeProfiles.filter(p => p.id === myUid || p.uid === myUid);
         setProfiles(myProfile.length > 0 ? myProfile : activeProfiles);
@@ -80,7 +82,7 @@ export default function Profile({ isAdmin = false }) {
     });
 
     return () => unsubscribe();
-  }, [userId]);
+  }, [userId, showAll]);
 
   // Listen to posts from the last 7 days for displayed profiles
   useEffect(() => {
@@ -175,8 +177,7 @@ export default function Profile({ isAdmin = false }) {
         const isCurrentUser = auth.currentUser?.uid === user.id || auth.currentUser?.uid === user.uid;
         const profileUniqueId = user.uid || user.id || '';
         const userPhotoUrl = user.photo && user.photo.trim() !== '' ? user.photo : fallbackAvatar(user.name);
-        // Default 3D Card OPEN on the profile page (user can toggle hide/show)
-        const isShowing3D = show3DCardMap[user.id] !== undefined ? show3DCardMap[user.id] : true;
+        const isShowing3D = Boolean(show3DCardMap[user.id]);
         const userPosts = userPostsMap[profileUniqueId] || [];
 
         return (
@@ -283,40 +284,43 @@ export default function Profile({ isAdmin = false }) {
                   </div>
                 )}
 
-                {/* Student & Academic Info */}
-                <div style={{
-                  width: '100%', textAlign: 'left', backgroundColor: 'var(--fb-hover)',
-                  borderRadius: '8px', padding: '12px 14px', border: '1px solid var(--fb-card-border-subtle)'
-                }}>
-                  <strong style={{ display: 'block', fontSize: '14px', marginBottom: '10px', color: 'var(--fb-text)' }}>
-                    Student & Academic Info
-                  </strong>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    {[
-                      { icon: "🏛️", label: "College / University", value: user.collegeName || user.institute || 'N/A' },
-                      { icon: "🏢", label: "Department", value: user.dept || 'N/A' },
-                      { icon: "📚", label: "Class / Year", value: user.studentClass || 'N/A' },
-                      { icon: "🎓", label: "Session / Batch", value: user.batch || user.session || 'N/A' },
-                      { icon: "🩸", label: "Blood Group", value: user.bloodGroup || user.blood || 'N/A', isBlood: true },
-                      { icon: "📞", label: "Phone", value: user.phone || user.mobile || 'N/A' },
-                      { icon: "✉️", label: "Email", value: user.email || 'N/A' }
-                    ].map((field, idx) => (
-                      <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
-                        <span style={{ fontSize: '15px', width: '20px' }}>{field.icon}</span>
-                        <span style={{ color: 'var(--fb-text-secondary)', width: '130px' }}>{field.label}:</span>
-                        <strong style={{ color: field.isBlood ? 'var(--fb-red)' : 'var(--fb-text)', wordBreak: 'break-all', flex: 1 }}>
-                          {field.value}
-                        </strong>
-                      </div>
-                    ))}
+                {/* Student & Academic Info (only on All Profiles view, trimmed on Personal Profile/Posts tab) */}
+                {showAll && (
+                  <div style={{
+                    width: '100%', textAlign: 'left', backgroundColor: 'var(--fb-hover)',
+                    borderRadius: '8px', padding: '12px 14px', border: '1px solid var(--fb-card-border-subtle)'
+                  }}>
+                    <strong style={{ display: 'block', fontSize: '14px', marginBottom: '10px', color: 'var(--fb-text)' }}>
+                      Student & Academic Info
+                    </strong>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {[
+                        { icon: "🏛️", label: "College / University", value: user.collegeName || user.institute || 'N/A' },
+                        { icon: "🏢", label: "Department", value: user.dept || 'N/A' },
+                        { icon: "📚", label: "Class / Year", value: user.studentClass || 'N/A' },
+                        { icon: "🎓", label: "Session / Batch", value: user.batch || user.session || 'N/A' },
+                        { icon: "🩸", label: "Blood Group", value: user.bloodGroup || user.blood || 'N/A', isBlood: true },
+                        { icon: "📞", label: "Phone", value: user.phone || user.mobile || 'N/A' },
+                        { icon: "✉️", label: "Email", value: user.email || 'N/A' }
+                      ].map((field, idx) => (
+                        <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
+                          <span style={{ fontSize: '15px', width: '20px' }}>{field.icon}</span>
+                          <span style={{ color: 'var(--fb-text-secondary)', width: '130px' }}>{field.label}:</span>
+                          <strong style={{ color: field.isBlood ? 'var(--fb-red)' : 'var(--fb-text)', wordBreak: 'break-all', flex: 1 }}>
+                            {field.value}
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
 
               </div>
             </div>
 
-            {/* ── User's Posts & Shared Posts (Last 7 Days) ── */}
-            <div className="fb-lite-card" style={{ padding: '12px 14px', marginBottom: '14px' }}>
+            {/* ── User's Posts & Shared Posts (Last 7 Days, shown on Personal Profile/Posts tab) ── */}
+            {!showAll && (
+              <div className="fb-lite-card" style={{ padding: '12px 14px', marginBottom: '14px' }}>
               <strong style={{ display: 'block', fontSize: '14px', color: 'var(--fb-text)', marginBottom: '10px' }}>
                 📰 {user.name?.split(' ')[0]}'s Posts (Last 7 Days · {userPosts.length})
               </strong>
@@ -393,6 +397,7 @@ export default function Profile({ isAdmin = false }) {
                 </div>
               )}
             </div>
+            )}
           </div>
         );
       })}

@@ -211,6 +211,7 @@ function AppShell({ user, isAuthUser, isAdmin, isApproved, theme, toggleTheme })
             <Route path="/" element={isAuthUser ? <Home isAdmin={isAdmin} /> : <Navigate to="/login" replace />} />
             <Route path="/post/:postId" element={isAuthUser ? <Home isAdmin={isAdmin} /> : <Navigate to="/login" replace />} />
             <Route path="/messenger" element={isAuthUser ? <Messenger /> : <Navigate to="/login" replace />} />
+            <Route path="/profiles" element={isAuthUser ? <Profile isAdmin={isAdmin} showAll /> : <Navigate to="/login" replace />} />
             <Route path="/profile" element={isAuthUser ? <Profile isAdmin={isAdmin} /> : <Navigate to="/login" replace />} />
             <Route path="/profile/:userId" element={isAuthUser ? <Profile isAdmin={isAdmin} /> : <Navigate to="/login" replace />} />
             <Route path="/edit-profile" element={isAuthUser ? <EditProfile /> : <Navigate to="/login" replace />} />

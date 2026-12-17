@@ -108,6 +108,7 @@ export default function Navbar({ isAdmin, theme, toggleTheme }) {
   }; 
 
   const isHome = location.pathname === '/' || location.pathname.startsWith('/post/');
+  const isAllProfiles = location.pathname === '/profiles';
   const isMessenger = location.pathname === '/messenger' || location.pathname.startsWith('/chat/');
   const isGlobalRoom = location.pathname === '/chat/global/Global-Chatroom';
   const isProfile = location.pathname === '/profile' || (location.pathname.startsWith('/profile/') && !location.pathname.includes('/edit'));
@@ -467,7 +468,66 @@ export default function Navbar({ isAdmin, theme, toggleTheme }) {
           <span style={{ fontSize: '19px' }}>📰</span>
         </Link>
 
-        {/* Tab 2: Messenger */}
+        {/* Tab 2: All Profiles / Users */}
+        <Link
+          to="/profiles"
+          style={{
+            flex: 1,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: isAllProfiles ? (theme === 'dark' ? '#2d88ff' : '#1877f2') : (theme === 'dark' ? '#b0b3b8' : '#65676b'),
+            borderBottom: isAllProfiles ? `3px solid ${theme === 'dark' ? '#2d88ff' : '#1877f2'}` : '3px solid transparent',
+            textDecoration: 'none',
+            fontSize: '18px',
+            position: 'relative'
+          }}
+          title="All Student Profiles"
+        >
+          <span style={{ fontSize: '19px' }}>👥</span>
+        </Link>
+
+        {/* Tab 3: Personal Profile & Posts */}
+        <Link
+          to="/profile"
+          style={{
+            flex: 1,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            color: isProfile ? (theme === 'dark' ? '#2d88ff' : '#1877f2') : (theme === 'dark' ? '#b0b3b8' : '#65676b'),
+            borderBottom: isProfile ? `3px solid ${theme === 'dark' ? '#2d88ff' : '#1877f2'}` : '3px solid transparent',
+            textDecoration: 'none',
+            fontSize: '18px',
+            position: 'relative'
+          }}
+          title="My Profile & Posts"
+        >
+          <span style={{ fontSize: '19px' }}>🪪</span>
+        </Link>
+
+        {/* Tab 4 (Admins only): Admin Panel */}
+        {isAdmin && (
+          <Link
+            to="/admin"
+            style={{
+              flex: 1,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: isAdminTab ? '#f7b125' : (theme === 'dark' ? '#b0b3b8' : '#65676b'),
+              borderBottom: isAdminTab ? '3px solid #f7b125' : '3px solid transparent',
+              textDecoration: 'none',
+              fontSize: '18px',
+              position: 'relative'
+            }}
+            title="Admin Console"
+          >
+            <span style={{ fontSize: '19px' }}>🛡️</span>
+          </Link>
+        )}
+
+        {/* Tab 4 (Users) / Tab 5 (Admins): Messenger */}
         <Link
           to="/messenger"
           style={{
@@ -505,46 +565,6 @@ export default function Navbar({ isAdmin, theme, toggleTheme }) {
             </span>
           )}
         </Link>
-
-        {/* Tab 3: User Profile / ID Card & Posts (replaces Global Room icon) */}
-        <Link
-          to="/profile"
-          style={{
-            flex: 1,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: isProfile ? (theme === 'dark' ? '#2d88ff' : '#1877f2') : (theme === 'dark' ? '#b0b3b8' : '#65676b'),
-            borderBottom: isProfile ? `3px solid ${theme === 'dark' ? '#2d88ff' : '#1877f2'}` : '3px solid transparent',
-            textDecoration: 'none',
-            fontSize: '18px',
-            position: 'relative'
-          }}
-          title="My Profile & 3D ID Card"
-        >
-          <span style={{ fontSize: '19px' }}>🪪</span>
-        </Link>
-
-        {/* Tab 5: Admin Panel (If user is Admin) */}
-        {isAdmin && (
-          <Link
-            to="/admin"
-            style={{
-              flex: 1,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: isAdminTab ? '#f7b125' : (theme === 'dark' ? '#b0b3b8' : '#65676b'),
-              borderBottom: isAdminTab ? '3px solid #f7b125' : '3px solid transparent',
-              textDecoration: 'none',
-              fontSize: '18px',
-              position: 'relative'
-            }}
-            title="Admin Console"
-          >
-            <span style={{ fontSize: '19px' }}>🛡️</span>
-          </Link>
-        )}
       </nav>
     </header>
   ); 
