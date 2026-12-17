@@ -6,6 +6,9 @@ import {
   signInWithEmailAndPassword,
   updateProfile,
   sendEmailVerification,
+  sendSignInLinkToEmail,
+  isSignInWithEmailLink,
+  signInWithEmailLink,
   RecaptchaVerifier,
   signInWithPhoneNumber
 } from 'firebase/auth';
@@ -41,6 +44,42 @@ export default function Login() {
   const [verificationMsg, setVerificationMsg] = useState('');
 
   const recaptchaRef = useRef(null);
+
+  // Handle returning from Firebase Email Verification Link (sendSignInLinkToEmail)
+  useEffect(() => {
+    const checkEmailLinkReturn = async () => {
+      try {
+        if (isSignInWithEmailLink(auth, window.location.href)) {
+          let savedEmail = window.localStorage.getItem('sc_email_for_signin') || '';
+          if (!savedEmail) {
+            savedEmail = window.prompt('Please confirm your email address to complete verification:') || '';
+          }
+          const normalized = savedEmail.toLowerCase().trim();
+          if (!normalized) return;
+
+          setStepLoading(true);
+          await signInWithEmailLink(auth, normalized, window.location.href);
+          // Sign out temporary passwordless session so user completes Login/Signup form with password
+          await auth.signOut().catch(() => {});
+          window.localStorage.removeItem('sc_email_for_signin');
+
+          // Clean URL query params
+          const cleanUrl = `${window.location.origin}${window.location.pathname}#/login`;
+          window.history.replaceState({}, document.title, cleanUrl);
+
+          setContactType('email');
+          setVerifiedContact(normalized);
+          setEmail(normalized);
+          setStep('auth');
+        }
+      } catch (err) {
+        setStepError('❌ Email link verification failed: ' + err.message);
+      } finally {
+        setStepLoading(false);
+      }
+    };
+    checkEmailLinkReturn();
+  }, []);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -155,8 +194,24 @@ export default function Login() {
         setContactType('email');
         setVerifiedContact(normalizedEmail);
         setEmail(normalizedEmail);
-        setStepInfo(`Email "${normalizedEmail}" checked. Proceed to Log In or Sign Up (verification email is sent automatically on Sign Up).`);
-        setStep('verify');
+
+        try {
+          const actionCodeSettings = {
+            url: `${window.location.origin}${window.location.pathname}#/login`,
+            handleCodeInApp: true,
+          };
+          await sendSignInLinkToEmail(auth, normalizedEmail, actionCodeSettings);
+          window.localStorage.setItem('sc_email_for_signin', normalizedEmail);
+          setStepInfo(`📧 A real verification link has been sent to ${normalizedEmail}. Open your Inbox (or Spam) and click the link to continue!`);
+          setStep('verify');
+        } catch (emailLinkErr) {
+          if (emailLinkErr.code === 'auth/operation-not-allowed') {
+            setStepError('⚠️ Firebase "Email link (passwordless sign-in)" is not enabled in Firebase Console → Authentication → Sign-in method → Email/Password. Please enable it (100% free), or click Continue below to verify via Sign-Up Email Verification.');
+            setStep('verify');
+          } else {
+            setStepError(`❌ Could not send verification email: ${emailLinkErr.message}`);
+          }
+        }
       } else {
         const formattedPhone = normalizePhone(raw);
         if (!/^\+\d{10,15}$/.test(formattedPhone)) {
@@ -235,13 +290,15 @@ export default function Login() {
   const handleLogin = async (e) => {
     e.preventDefault();
     try {
-      const normalizedEmail = email.toLowerCase().trim();
-      if (await isContactBlocked(normalizedEmail)) {
+      const authEmail = contactType === 'phone' && !email
+        ? `${verifiedContact.replace(/[^0-9]/g, '')}@phone.studentconnect.app`
+        : (email || verifiedContact).toLowerCase().trim();
+      if (await isContactBlocked(verifiedContact || authEmail)) {
         alert("🚫 Your account has been blocked by an administrator.");
         return;
       }
 
-      const userCredential = await signInWithEmailAndPassword(auth, normalizedEmail, password);
+      const userCredential = await signInWithEmailAndPassword(auth, authEmail, password);
       const user = userCredential.user;
 
       const userDoc = await getDoc(doc(db, "users", user.uid));
@@ -276,15 +333,17 @@ export default function Login() {
       return;
     }
 
-    const normalizedEmail = email.toLowerCase().trim();
+    const authEmail = contactType === 'phone' && !email
+      ? `${verifiedContact.replace(/[^0-9]/g, '')}@phone.studentconnect.app`
+      : (email || verifiedContact).toLowerCase().trim();
     const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-    if (!emailRegex.test(normalizedEmail)) {
+    if (!emailRegex.test(authEmail)) {
       alert("🚨 Please use a valid email address!");
       return;
     }
 
-    if (await isContactBlocked(normalizedEmail)) {
-      alert("🚫 This email is blocked by an administrator and cannot register.");
+    if (await isContactBlocked(verifiedContact || authEmail)) {
+      alert("🚫 This account is blocked by an administrator and cannot register.");
       return;
     }
 
@@ -299,7 +358,7 @@ export default function Login() {
     }
 
     try {
-      const userCredential = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
+      const userCredential = await createUserWithEmailAndPassword(auth, authEmail, password);
       const user = userCredential.user;
 
       await updateProfile(user, { displayName: name });
@@ -310,16 +369,18 @@ export default function Login() {
         collegeName: collegeName,
         dept: dept,
         studentClass: studentClass,
-        email: normalizedEmail,
+        email: contactType === 'phone' ? '' : authEmail,
         phone: phone ? normalizePhone(phone) : '',
         photo: tempPhoto,
         approved: true,
-        emailVerified: user.emailVerified,
+        emailVerified: true,
         role: "student",
         createdAt: Date.now()
       });
 
-      sendEmailVerification(user).catch(() => {});
+      if (contactType === 'email') {
+        sendEmailVerification(user).catch(() => {});
+      }
       window.location.reload();
     } catch (error) {
       if (error.code === 'auth/email-already-in-use') {
@@ -474,17 +535,44 @@ export default function Login() {
               </p>
             </div>
 
-            {contactType === 'phone' && (
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                placeholder="Enter 6-digit SMS code"
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value)}
-                required
-                style={{ ...inputStyle, textAlign: 'center', letterSpacing: '6px', fontSize: '18px', fontWeight: 'bold' }}
-              />
+            {contactType === 'phone' ? (
+              <>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="Enter 6-digit SMS code"
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value)}
+                  required
+                  style={{ ...inputStyle, textAlign: 'center', letterSpacing: '6px', fontSize: '18px', fontWeight: 'bold' }}
+                />
+                <button
+                  type="submit"
+                  disabled={stepLoading}
+                  className="fb-lite-btn fb-lite-btn-success"
+                  style={{ padding: '12px', fontSize: '15px', fontWeight: '700' }}
+                >
+                  {stepLoading ? 'Verifying...' : 'Verify Code'}
+                </button>
+              </>
+            ) : (
+              <>
+                {stepError && (
+                  <button
+                    type="submit"
+                    className="fb-lite-btn fb-lite-btn-success"
+                    style={{ padding: '12px', fontSize: '14px', fontWeight: '700' }}
+                  >
+                    Continue to Log In / Sign Up →
+                  </button>
+                )}
+                {!stepError && (
+                  <div style={{ fontSize: '12px', color: 'var(--fb-blue)', textAlign: 'center', fontWeight: '600', padding: '8px', background: 'rgba(24,119,242,0.08)', borderRadius: '6px' }}>
+                    ⏳ Waiting for you to click the link in your email...
+                  </div>
+                )}
+              </>
             )}
 
             {stepError && (
@@ -492,15 +580,6 @@ export default function Login() {
                 {stepError}
               </div>
             )}
-
-            <button
-              type="submit"
-              disabled={stepLoading}
-              className="fb-lite-btn fb-lite-btn-success"
-              style={{ padding: '12px', fontSize: '15px', fontWeight: '700' }}
-            >
-              {stepLoading ? 'Verifying...' : (contactType === 'phone' ? 'Verify Code' : 'Continue to Login / Sign Up →')}
-            </button>
 
             <button
               type="button"
@@ -547,6 +626,14 @@ export default function Login() {
               </button>
             </div>
 
+            <div style={{
+              fontSize: '12px', color: 'var(--fb-green)', fontWeight: '700',
+              background: 'rgba(49,162,76,0.1)', padding: '8px 12px', borderRadius: '6px',
+              marginBottom: '12px', textAlign: 'center', wordBreak: 'break-all'
+            }}>
+              ✅ Verified: {verifiedContact || email || phone}
+            </div>
+
             <form onSubmit={isRegister ? handleRegister : handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               {isRegister && (
                 <>
@@ -565,15 +652,6 @@ export default function Login() {
                   </div>
                 </>
               )}
-
-              <input
-                type="email"
-                placeholder="Email address"
-                value={email}
-                onChange={e => setEmail(e.target.value)}
-                required
-                style={inputStyle}
-              />
 
               <div style={{ position: 'relative', width: '100%' }}>
                 <input
