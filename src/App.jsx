@@ -40,7 +40,8 @@ export default function App() {
         unsubscribeUser = null;
       }
       let verifiedSession = null;
-      const isConfirmTab = window.sessionStorage.getItem('sc_is_confirm_tab') === '1';
+      const isConfirmActionUrl = window.location.href.includes('action=yes') || window.location.href.includes('action=no');
+      const isConfirmTab = isConfirmActionUrl || window.sessionStorage.getItem('sc_is_confirm_tab') === '1';
       if (!isConfirmTab) {
         try {
           const raw = window.localStorage.getItem('sc_verified_session');

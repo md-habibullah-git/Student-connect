@@ -25,8 +25,23 @@ const isEmailJSConfigured = () =>
   !EMAILJS_PUBLIC_KEY.startsWith('YOUR_');
 
 export default function Login() {
-  // 'email' | 'waiting' | 'confirm' | 'confirmed_tab' | 'failed_tab' | 'cancelled_tab' | 'signup'
-  const [step, setStep] = useState('email');
+  // 'email' | 'waiting' | 'verifying_tab' | 'confirm' | 'confirmed_tab' | 'failed_tab' | 'cancelled_tab' | 'signup'
+  const [step, setStep] = useState(() => {
+    const fullHref = window.location.href;
+    const hashQueryPart = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : '';
+    const searchPart = fullHref.includes('?') ? fullHref.split('?')[1].split('#')[0] : '';
+    const params = new URLSearchParams(hashQueryPart || searchPart);
+    const action = params.get('action');
+    if (action === 'yes' || action === 'no') {
+      window.sessionStorage.setItem('sc_is_confirm_tab', '1');
+      return 'verifying_tab';
+    }
+    if (isSignInWithEmailLink(auth, fullHref)) {
+      window.sessionStorage.setItem('sc_is_confirm_tab', '1');
+      return 'confirm';
+    }
+    return 'email';
+  });
   const [email, setEmail] = useState('');
   const [verifiedEmail, setVerifiedEmail] = useState('');
   const [sessionId, setSessionId] = useState('');
@@ -646,6 +661,16 @@ export default function Login() {
             >
               ← Use a different email
             </button>
+          </div>
+        )}
+
+        {step === 'verifying_tab' && (
+          <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontSize: '44px', lineHeight: 1 }}>⏳</div>
+            <h2 style={{ margin: 0, fontSize: '18px', color: 'var(--fb-text)' }}>Verifying your email...</h2>
+            <p style={{ margin: 0, fontSize: '13px', color: 'var(--fb-text-secondary)', lineHeight: 1.5 }}>
+              Please wait a moment while we confirm your verification request.
+            </p>
           </div>
         )}
 
