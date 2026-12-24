@@ -332,20 +332,20 @@ export default function Login() {
       if (isEmailJSConfigured()) {
         const htmlBody = `
           <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #e4e6eb; border-radius: 10px; background: #ffffff;">
+            <div style="margin-bottom: 18px; text-align: left;">
+              <a href="${yesUrl}" style="background-color: #28a745; color: #ffffff; padding: 12px 26px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block; margin-right: 10px; font-size: 15px;">
+                ✅ Yes
+              </a>
+              <a href="${noUrl}" style="background-color: #dc3545; color: #ffffff; padding: 12px 26px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block; font-size: 15px;">
+                ❌ No
+              </a>
+            </div>
             <h2 style="color: #1877f2; margin-top: 0;">Student Connect Verification</h2>
             <p style="color: #333; font-size: 14px; line-height: 1.5;">
               Did you just request to log in or create an account with <strong>${normalizedEmail}</strong>?
             </p>
-            <div style="margin: 24px 0; display: flex; gap: 12px;">
-              <a href="${yesUrl}" style="background-color: #28a745; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block; margin-right: 10px;">
-                ✅ Yes
-              </a>
-              <a href="${noUrl}" style="background-color: #dc3545; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">
-                ❌ No
-              </a>
-            </div>
-            <p style="color: #777; font-size: 12px;">
-              Note: Keep the Student Connect verification tab open while clicking Yes.
+            <p style="color: #777; font-size: 12px; margin-bottom: 0;">
+              Keep the Student Connect verification tab open while clicking Yes.
             </p>
           </div>
         `;
