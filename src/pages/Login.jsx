@@ -1,5 +1,5 @@
 // File Name: src/pages/Login.jsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { auth, db } from '../firebase';
 import {
   updateProfile,
@@ -33,6 +33,7 @@ export default function Login() {
   const [stepLoading, setStepLoading] = useState(false);
   const [stepError, setStepError] = useState('');
   const [fallbackNote, setFallbackNote] = useState('');
+  const approvalInFlightRef = useRef(false);
   const [confirmUrl, setConfirmUrl] = useState('');
   const [confirmEmail, setConfirmEmail] = useState('');
   const [confirmSid, setConfirmSid] = useState('');
@@ -164,6 +165,7 @@ export default function Login() {
         window.localStorage.setItem(`sc_auth_${sid}`, 'approved');
         setVerifiedEmail(linkEmail);
         setStep('confirmed_tab');
+        setTimeout(() => { try { window.close(); } catch { /* ignore */ } }, 800);
       })();
       return;
     }
@@ -206,6 +208,8 @@ export default function Login() {
     window.addEventListener('beforeunload', markClosed);
 
     const handleApproval = async () => {
+      if (approvalInFlightRef.current) return;
+      approvalInFlightRef.current = true;
       clearInterval(heartbeatTimer);
       try {
         const targetEmail = (verifiedEmail || email).toLowerCase().trim();
@@ -226,12 +230,15 @@ export default function Login() {
             email: targetEmail,
             verifiedAt: Date.now()
           }));
+          window.sessionStorage.removeItem('sc_is_confirm_tab');
+          window.location.href = `${window.location.origin}${window.location.pathname}#/`;
           window.location.reload();
         } else {
           setVerifiedEmail(targetEmail);
           setStep('signup');
         }
       } catch (err) {
+        approvalInFlightRef.current = false;
         setStep('email');
         setStepError('❌ Login error: ' + err.message);
       }
@@ -671,8 +678,16 @@ export default function Login() {
             <div style={{ fontSize: '44px', lineHeight: 1 }}>✅</div>
             <h2 style={{ margin: 0, fontSize: '18px', color: 'var(--fb-green)' }}>Verified!</h2>
             <p style={{ margin: 0, fontSize: '13px', color: 'var(--fb-text-secondary)', lineHeight: 1.5 }}>
-              Verified! You may now return to your previous tab.
+              Verified! You may now close this tab and return to your previous tab.
             </p>
+            <button
+              type="button"
+              onClick={() => window.close()}
+              className="fb-lite-btn fb-lite-btn-primary"
+              style={{ width: '100%', padding: '10px', fontSize: '14px', fontWeight: '700' }}
+            >
+              Close This Tab
+            </button>
           </div>
         )}
 

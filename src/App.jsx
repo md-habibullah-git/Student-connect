@@ -39,20 +39,28 @@ export default function App() {
         unsubscribeUser();
         unsubscribeUser = null;
       }
-      if (currentUser) {
-        let verifiedSession = null;
+      let verifiedSession = null;
+      const isConfirmTab = window.sessionStorage.getItem('sc_is_confirm_tab') === '1';
+      if (!isConfirmTab) {
         try {
           const raw = window.localStorage.getItem('sc_verified_session');
           if (raw) verifiedSession = JSON.parse(raw);
         } catch { /* ignore */ }
+      }
 
+      if (currentUser || (verifiedSession && verifiedSession.uid)) {
         const targetUid = verifiedSession?.uid || currentUser.uid;
-        setUser(verifiedSession?.uid ? { ...currentUser, uid: verifiedSession.uid, email: verifiedSession.email || currentUser.email } : currentUser);
+        const targetEmail = (verifiedSession?.email || currentUser?.email || '').toLowerCase().trim();
+        const activeUser = currentUser
+          ? (verifiedSession?.uid ? { ...currentUser, uid: verifiedSession.uid, email: targetEmail } : currentUser)
+          : { uid: targetUid, email: targetEmail, displayName: targetEmail.split('@')[0], isVerifiedSessionOnly: true };
+
+        setUser(activeUser);
 
         // Check blocked_users immediately
         const contactCandidates = [
-          (verifiedSession?.email || currentUser.email)?.toLowerCase().trim(),
-          currentUser.phoneNumber?.trim()
+          targetEmail,
+          currentUser?.phoneNumber?.trim()
         ].filter(Boolean);
 
         if (contactCandidates.length > 0) {
@@ -62,6 +70,7 @@ export default function App() {
             );
             if (!blockedSnap.empty) {
               window.localStorage.removeItem('sc_verified_session');
+              setUser(null);
               setIsBlocked(true);
               setIsAdmin(false);
               setIsApproved(false);
@@ -83,6 +92,8 @@ export default function App() {
             const userData = docSnap.data();
             const userIsBlocked = userData.blocked === true || userData.approved === "deleted";
             if (userIsBlocked) {
+              window.localStorage.removeItem('sc_verified_session');
+              setUser(null);
               setIsBlocked(true);
               setIsAdmin(false);
               setIsApproved(false);
@@ -95,6 +106,8 @@ export default function App() {
           } else {
             if (sawExistingDoc) {
               // User doc was deleted (e.g. blocked by admin while logged in) -> force logout immediately
+              window.localStorage.removeItem('sc_verified_session');
+              setUser(null);
               setIsBlocked(true);
               setIsAdmin(false);
               setIsApproved(false);
