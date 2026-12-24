@@ -380,7 +380,7 @@ export default function Login() {
             setFallbackNote('');
           } else {
             const errText = await res.text().catch(() => '');
-            emailJsFailure = `EmailJS (${res.status}): ${errText}`;
+            emailJsFailure = `EmailJS (${res.status}) [${EMAILJS_SERVICE_ID}/${EMAILJS_TEMPLATE_ID}]: ${errText}`;
             setFallbackNote(emailJsFailure);
             console.warn('EmailJS limit/error, falling back to Firebase:', res.status, errText);
           }
