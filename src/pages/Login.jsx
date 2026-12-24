@@ -1,105 +1,33 @@
 // File Name: src/pages/Login.jsx
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { auth, db } from '../firebase';
 import {
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
   updateProfile,
-  sendEmailVerification,
   sendSignInLinkToEmail,
   isSignInWithEmailLink,
-  signInWithEmailLink,
-  RecaptchaVerifier,
-  signInWithPhoneNumber
+  signInWithEmailLink
 } from 'firebase/auth';
-import { doc, setDoc, getDoc, updateDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { doc, setDoc, getDoc, onSnapshot, collection, query, where, getDocs } from 'firebase/firestore';
 
 export default function Login() {
-  // Step 1: 'contact' (Email/Phone + Next) -> Step 2: 'verify' (Code / Email check) -> Step 3: 'auth' (Login / Sign Up)
-  const [step, setStep] = useState('contact');
-  const [contactInput, setContactInput] = useState('');
-  const [contactType, setContactType] = useState('email'); // 'email' | 'phone'
-  const [verifiedContact, setVerifiedContact] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [confirmationResult, setConfirmationResult] = useState(null);
+  // 'email' -> 'waiting' (same tab listening) -> 'confirm' (email link tab Yes/No) -> 'confirmed_tab' -> 'signup' (if new user)
+  const [step, setStep] = useState('email');
+  const [email, setEmail] = useState('');
+  const [verifiedEmail, setVerifiedEmail] = useState('');
+  const [sessionId, setSessionId] = useState('');
   const [stepLoading, setStepLoading] = useState(false);
   const [stepError, setStepError] = useState('');
-  const [stepInfo, setStepInfo] = useState('');
+  const [confirmUrl, setConfirmUrl] = useState('');
+  const [confirmEmail, setConfirmEmail] = useState('');
+  const [confirmSid, setConfirmSid] = useState('');
 
-  const [isRegister, setIsRegister] = useState(false);
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
+  // Sign Up profile fields (NO password, NO editable email)
   const [name, setName] = useState('');
   const [collegeName, setCollegeName] = useState('');
   const [studentClass, setStudentClass] = useState('');
   const [dept, setDept] = useState('');
   const [tempPhoto, setTempPhoto] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-
-  // Post-signup free Firebase email verification screen
-  const [pendingEmailVerify, setPendingEmailVerify] = useState(false);
-  const [verifying, setVerifying] = useState(false);
-  const [resendCooldown, setResendCooldown] = useState(0);
-  const [verificationMsg, setVerificationMsg] = useState('');
-
-  const recaptchaRef = useRef(null);
-
-  // Handle returning from Firebase Email Verification Link (sendSignInLinkToEmail)
-  useEffect(() => {
-    const checkEmailLinkReturn = async () => {
-      try {
-        if (isSignInWithEmailLink(auth, window.location.href)) {
-          let savedEmail = window.localStorage.getItem('sc_email_for_signin') || '';
-          if (!savedEmail) {
-            savedEmail = window.prompt('Please confirm your email address to complete verification:') || '';
-          }
-          const normalized = savedEmail.toLowerCase().trim();
-          if (!normalized) return;
-
-          setStepLoading(true);
-          await signInWithEmailLink(auth, normalized, window.location.href);
-          // Sign out temporary passwordless session so user completes Login/Signup form with password
-          await auth.signOut().catch(() => {});
-          window.localStorage.removeItem('sc_email_for_signin');
-
-          // Clean URL query params
-          const cleanUrl = `${window.location.origin}${window.location.pathname}#/login`;
-          window.history.replaceState({}, document.title, cleanUrl);
-
-          setContactType('email');
-          setVerifiedContact(normalized);
-          setEmail(normalized);
-          setStep('auth');
-        }
-      } catch (err) {
-        setStepError('❌ Email link verification failed: ' + err.message);
-      } finally {
-        setStepLoading(false);
-      }
-    };
-    checkEmailLinkReturn();
-  }, []);
-
-  useEffect(() => {
-    if (resendCooldown <= 0) return;
-    const timer = setTimeout(() => setResendCooldown((c) => c - 1), 1000);
-    return () => clearTimeout(timer);
-  }, [resendCooldown]);
-
-  const EyeIcon = () => (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-      <circle cx="12" cy="12" r="3"></circle>
-    </svg>
-  );
-
-  const EyeOffIcon = () => (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
-      <line x1="1" y1="1" x2="23" y2="23"></line>
-    </svg>
-  );
+  const [savingProfile, setSavingProfile] = useState(false);
 
   const handleImageChange = (e) => {
     const file = e.target.files?.[0];
@@ -139,9 +67,9 @@ export default function Login() {
     }
   };
 
-  const isContactBlocked = async (normalizedContact) => {
+  const isEmailBlocked = async (normalizedEmail) => {
     try {
-      const q = query(collection(db, 'blocked_users'), where('contact', '==', normalizedContact));
+      const q = query(collection(db, 'blocked_users'), where('contact', '==', normalizedEmail));
       const snap = await getDocs(q);
       return !snap.empty;
     } catch {
@@ -149,279 +77,269 @@ export default function Login() {
     }
   };
 
-  const normalizePhone = (raw) => {
-    const cleaned = raw.replace(/[\s\-()]/g, '');
-    if (cleaned.startsWith('+')) return cleaned;
-    if (cleaned.startsWith('01') && cleaned.length === 11) return `+88${cleaned}`;
-    return `+${cleaned}`;
-  };
+  // Check on mount:
+  // 1) If this tab was opened from the verification email link -> show Yes/No confirmation screen
+  // 2) If user is already Firebase-signed-in (verified) but has no Firestore profile -> show Sign Up form
+  useEffect(() => {
+    const fullHref = window.location.href;
+    if (isSignInWithEmailLink(auth, fullHref)) {
+      window.sessionStorage.setItem('sc_is_confirm_tab', '1');
+      const queryPart = fullHref.includes('?') ? fullHref.split('?')[1].split('#')[0] : '';
+      const hashQueryPart = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : '';
+      const params = new URLSearchParams(hashQueryPart || queryPart);
+      const sid = params.get('sid') || '';
+      const linkEmail = (params.get('email') || window.localStorage.getItem('sc_email_for_signin') || '').toLowerCase().trim();
 
-  // Step 1: Enter Email or Phone Number -> Next
-  const handleContactNext = async (e) => {
-    e.preventDefault();
-    setStepError('');
-    setStepInfo('');
-    const raw = contactInput.trim();
-    if (!raw) {
-      setStepError('Please enter your Email or Phone Number.');
+      setConfirmUrl(fullHref);
+      setConfirmSid(sid);
+      setConfirmEmail(linkEmail);
+      setStep('confirm');
       return;
     }
 
-    const isEmail = raw.includes('@');
-    setStepLoading(true);
+    if (auth.currentUser && auth.currentUser.email) {
+      const currentEmail = auth.currentUser.email.toLowerCase().trim();
+      getDoc(doc(db, 'users', auth.currentUser.uid)).then((snap) => {
+        if (!snap.exists()) {
+          setVerifiedEmail(currentEmail);
+          setEmail(currentEmail);
+          setStep('signup');
+        }
+      }).catch(() => {});
+    }
+  }, []);
 
+  // Original waiting tab: listen in real-time via Firestore + BroadcastChannel + localStorage
+  useEffect(() => {
+    if (step !== 'waiting' || !sessionId) return;
+
+    const handleApproval = async () => {
+      try {
+        if (auth.currentUser) {
+          const userDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
+          if (userDoc.exists()) {
+            window.location.reload();
+          } else {
+            setVerifiedEmail(auth.currentUser.email?.toLowerCase().trim() || email);
+            setStep('signup');
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+
+    const unsubDoc = onSnapshot(doc(db, 'login_requests', sessionId), (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      if (data.status === 'approved') {
+        handleApproval();
+      } else if (data.status === 'rejected') {
+        setStep('email');
+        setStepError('❌ Verification was cancelled.');
+      }
+    });
+
+    let bc = null;
     try {
-      if (isEmail) {
-        const normalizedEmail = raw.toLowerCase();
-        const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-        if (!emailRegex.test(normalizedEmail)) {
-          setStepError('Please enter a valid email address.');
-          setStepLoading(false);
-          return;
-        }
-        const realDomain = await checkEmailDomainIsReal(normalizedEmail);
-        if (!realDomain) {
-          setStepError('This email domain appears invalid. Please use a real email address.');
-          setStepLoading(false);
-          return;
-        }
-        if (await isContactBlocked(normalizedEmail)) {
-          setStepError('🚫 This email is blocked by an administrator and cannot be used.');
-          setStepLoading(false);
-          return;
-        }
-
-        setContactType('email');
-        setVerifiedContact(normalizedEmail);
-        setEmail(normalizedEmail);
-
-        try {
-          const actionCodeSettings = {
-            url: `${window.location.origin}${window.location.pathname}#/login`,
-            handleCodeInApp: true,
-          };
-          await sendSignInLinkToEmail(auth, normalizedEmail, actionCodeSettings);
-          window.localStorage.setItem('sc_email_for_signin', normalizedEmail);
-          setStepInfo(`📧 A real verification link has been sent to ${normalizedEmail}. Open your Inbox (or Spam) and click the link to continue!`);
-          setStep('verify');
-        } catch (emailLinkErr) {
-          if (emailLinkErr.code === 'auth/operation-not-allowed') {
-            setStepError('⚠️ Firebase "Email link (passwordless sign-in)" is not enabled in Firebase Console → Authentication → Sign-in method → Email/Password. Please enable it (100% free), or click Continue below to verify via Sign-Up Email Verification.');
-            setStep('verify');
-          } else {
-            setStepError(`❌ Could not send verification email: ${emailLinkErr.message}`);
+      bc = new BroadcastChannel('sc_auth_sync');
+      bc.onmessage = (event) => {
+        if (event.data?.sid === sessionId) {
+          if (event.data.type === 'approved') handleApproval();
+          else if (event.data.type === 'rejected') {
+            setStep('email');
+            setStepError('❌ Verification was cancelled.');
           }
         }
-      } else {
-        const formattedPhone = normalizePhone(raw);
-        if (!/^\+\d{10,15}$/.test(formattedPhone)) {
-          setStepError('Please enter a valid phone number (e.g. 017xxxxxxxx or +88017xxxxxxxx).');
-          setStepLoading(false);
-          return;
-        }
-        if (await isContactBlocked(formattedPhone)) {
-          setStepError('🚫 This phone number is blocked by an administrator and cannot be used.');
-          setStepLoading(false);
-          return;
-        }
+      };
+    } catch {
+      /* BroadcastChannel not supported */
+    }
 
-        setContactType('phone');
-        setVerifiedContact(formattedPhone);
-        setPhone(formattedPhone);
-
-        try {
-          if (!recaptchaRef.current) {
-            recaptchaRef.current = new RecaptchaVerifier(auth, 'recaptcha-container', {
-              size: 'invisible',
-            });
-          }
-          const result = await signInWithPhoneNumber(auth, formattedPhone, recaptchaRef.current);
-          setConfirmationResult(result);
-          setStepInfo(`📱 A 6-digit verification code has been sent to ${formattedPhone}.`);
-          setStep('verify');
-        } catch (smsErr) {
-          if (
-            smsErr.code === 'auth/billing-not-enabled' ||
-            smsErr.code === 'auth/operation-not-allowed' ||
-            smsErr.code === 'auth/too-many-requests'
-          ) {
-            setStepError('⚠️ Free SMS OTP is not enabled on this Firebase plan. Please verify using your Email address instead.');
-          } else {
-            setStepError(`❌ Could not send SMS code: ${smsErr.message}`);
-          }
+    const onStorage = (e) => {
+      if (e.key === `sc_auth_${sessionId}`) {
+        if (e.newValue === 'approved') handleApproval();
+        else if (e.newValue === 'rejected') {
+          setStep('email');
+          setStepError('❌ Verification was cancelled.');
         }
       }
+    };
+    window.addEventListener('storage', onStorage);
+
+    return () => {
+      unsubDoc();
+      if (bc) bc.close();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [step, sessionId, email]);
+
+  // Step 1: Enter Email -> Send Verification Link
+  const handleEmailNext = async (e) => {
+    e.preventDefault();
+    setStepError('');
+    const normalizedEmail = email.toLowerCase().trim();
+
+    const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+    if (!emailRegex.test(normalizedEmail)) {
+      setStepError('Please enter a valid email address.');
+      return;
+    }
+
+    setStepLoading(true);
+    try {
+      const realDomain = await checkEmailDomainIsReal(normalizedEmail);
+      if (!realDomain) {
+        setStepError('This email domain appears invalid. Please use a real email address.');
+        setStepLoading(false);
+        return;
+      }
+
+      if (await isEmailBlocked(normalizedEmail)) {
+        setStepError('🚫 This email is blocked by an administrator and cannot access Student Connect.');
+        setStepLoading(false);
+        return;
+      }
+
+      const sid = `sc_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+      await setDoc(doc(db, 'login_requests', sid), {
+        email: normalizedEmail,
+        status: 'pending',
+        createdAt: Date.now()
+      });
+
+      const continueUrl = `${window.location.origin}${window.location.pathname}#/login?sid=${encodeURIComponent(sid)}&email=${encodeURIComponent(normalizedEmail)}`;
+      await sendSignInLinkToEmail(auth, normalizedEmail, {
+        url: continueUrl,
+        handleCodeInApp: true
+      });
+
+      window.localStorage.setItem('sc_email_for_signin', normalizedEmail);
+      setSessionId(sid);
+      setVerifiedEmail(normalizedEmail);
+      setStep('waiting');
     } catch (err) {
-      setStepError('Verification check failed: ' + err.message);
+      if (err.code === 'auth/operation-not-allowed') {
+        setStepError('⚠️ Enable "Email link (passwordless sign-in)" in Firebase Console → Authentication → Sign-in method → Email/Password.');
+      } else {
+        setStepError('❌ Failed to send verification email: ' + err.message);
+      }
     } finally {
       setStepLoading(false);
     }
   };
 
-  // Step 2: Verify Code -> Unlock Login / Signup Form
-  const handleVerifyCode = async (e) => {
-    e.preventDefault();
+  // Confirmation Tab: User clicks "Yes, Approve Login"
+  const handleConfirmYes = async () => {
     setStepError('');
-
-    if (contactType === 'phone') {
-      if (!otpCode.trim() || otpCode.trim().length < 6) {
-        setStepError('Please enter the 6-digit SMS verification code.');
-        return;
+    setStepLoading(true);
+    try {
+      let targetEmail = confirmEmail;
+      if (!targetEmail) {
+        targetEmail = (window.prompt('Please enter your email address to confirm:') || '').toLowerCase().trim();
       }
-      if (!confirmationResult) {
-        setStepError('Session expired. Please go back and request a new code.');
-        return;
-      }
-      setStepLoading(true);
-      try {
-        await confirmationResult.confirm(otpCode.trim());
-        await auth.signOut().catch(() => {});
-        setStep('auth');
-      } catch {
-        setStepError('❌ Invalid verification code. Please try again.');
-      } finally {
+      if (!targetEmail) {
+        setStepError('Email address is required to complete verification.');
         setStepLoading(false);
+        return;
       }
-    } else {
-      setStep('auth');
+
+      if (await isEmailBlocked(targetEmail)) {
+        setStepError('🚫 This email is blocked by an administrator.');
+        setStepLoading(false);
+        return;
+      }
+
+      const cred = await signInWithEmailLink(auth, targetEmail, confirmUrl);
+      window.localStorage.removeItem('sc_email_for_signin');
+
+      if (confirmSid) {
+        await setDoc(doc(db, 'login_requests', confirmSid), {
+          status: 'approved',
+          uid: cred.user.uid,
+          email: targetEmail,
+          approvedAt: Date.now()
+        }, { merge: true }).catch(() => {});
+
+        try {
+          const bc = new BroadcastChannel('sc_auth_sync');
+          bc.postMessage({ type: 'approved', sid: confirmSid, email: targetEmail });
+          bc.close();
+        } catch {
+          /* ignore */
+        }
+        window.localStorage.setItem(`sc_auth_${confirmSid}`, 'approved');
+      }
+
+      setVerifiedEmail(targetEmail);
+      setStep('confirmed_tab');
+    } catch (err) {
+      setStepError('❌ Verification failed or link expired: ' + err.message);
+    } finally {
+      setStepLoading(false);
     }
   };
 
-  const handleLogin = async (e) => {
-    e.preventDefault();
-    try {
-      const authEmail = contactType === 'phone' && !email
-        ? `${verifiedContact.replace(/[^0-9]/g, '')}@phone.studentconnect.app`
-        : (email || verifiedContact).toLowerCase().trim();
-      if (await isContactBlocked(verifiedContact || authEmail)) {
-        alert("🚫 Your account has been blocked by an administrator.");
-        return;
+  // Confirmation Tab: User clicks "No, Cancel"
+  const handleConfirmNo = async () => {
+    if (confirmSid) {
+      await setDoc(doc(db, 'login_requests', confirmSid), { status: 'rejected' }, { merge: true }).catch(() => {});
+      try {
+        const bc = new BroadcastChannel('sc_auth_sync');
+        bc.postMessage({ type: 'rejected', sid: confirmSid });
+        bc.close();
+      } catch {
+        /* ignore */
       }
-
-      const userCredential = await signInWithEmailAndPassword(auth, authEmail, password);
-      const user = userCredential.user;
-
-      const userDoc = await getDoc(doc(db, "users", user.uid));
-      if (!userDoc.exists()) {
-        alert("🚨 Account not found in database! Please sign up first.");
-        await auth.signOut();
-        return;
-      }
-
-      const userData = userDoc.data();
-      if (userData.blocked === true || userData.approved === "deleted") {
-        alert("🚫 Your account has been blocked by an administrator.");
-        await auth.signOut();
-        return;
-      }
-
-      if (userData.approved !== true) {
-        await updateDoc(doc(db, "users", user.uid), { approved: true }).catch(() => {});
-      }
-
-      window.location.reload();
-    } catch {
-      alert("❌ Wrong email or password!");
+      window.localStorage.setItem(`sc_auth_${confirmSid}`, 'rejected');
     }
+    window.sessionStorage.removeItem('sc_is_confirm_tab');
+    setStep('cancelled_tab');
   };
 
-  const handleRegister = async (e) => {
+  // Sign Up Profile Creation (Only shown if no existing user doc found after email verification)
+  const handleCompleteSignup = async (e) => {
     e.preventDefault();
-
+    if (!auth.currentUser) {
+      setStep('email');
+      return;
+    }
     if (!tempPhoto) {
-      alert("🚨 Please select a profile photo for your ID card!");
+      alert('🚨 Please select a profile photo for your ID card!');
       return;
     }
 
-    const authEmail = contactType === 'phone' && !email
-      ? `${verifiedContact.replace(/[^0-9]/g, '')}@phone.studentconnect.app`
-      : (email || verifiedContact).toLowerCase().trim();
-    const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-    if (!emailRegex.test(authEmail)) {
-      alert("🚨 Please use a valid email address!");
+    const lockedEmail = (auth.currentUser.email || verifiedEmail || '').toLowerCase().trim();
+    if (!lockedEmail) {
+      alert('Verified email missing. Please verify your email again.');
+      setStep('email');
       return;
     }
 
-    if (await isContactBlocked(verifiedContact || authEmail)) {
-      alert("🚫 This account is blocked by an administrator and cannot register.");
-      return;
-    }
-
-    if (phone && (await isContactBlocked(normalizePhone(phone)))) {
-      alert("🚫 This phone number is blocked by an administrator and cannot register.");
-      return;
-    }
-
-    if (password.length < 6) {
-      alert("🚨 Password must be at least 6 characters!");
-      return;
-    }
-
+    setSavingProfile(true);
     try {
-      const userCredential = await createUserWithEmailAndPassword(auth, authEmail, password);
-      const user = userCredential.user;
-
-      await updateProfile(user, { displayName: name });
-
-      await setDoc(doc(db, "users", user.uid), {
-        uid: user.uid,
-        name: name,
-        collegeName: collegeName,
-        dept: dept,
-        studentClass: studentClass,
-        email: contactType === 'phone' ? '' : authEmail,
-        phone: phone ? normalizePhone(phone) : '',
+      await updateProfile(auth.currentUser, { displayName: name.trim() });
+      await setDoc(doc(db, 'users', auth.currentUser.uid), {
+        uid: auth.currentUser.uid,
+        name: name.trim(),
+        collegeName: collegeName.trim(),
+        dept: dept.trim(),
+        studentClass: studentClass.trim(),
+        email: lockedEmail,
         photo: tempPhoto,
         approved: true,
         emailVerified: true,
-        role: "student",
+        role: 'student',
         createdAt: Date.now()
       });
 
-      if (contactType === 'email') {
-        sendEmailVerification(user).catch(() => {});
-      }
+      window.sessionStorage.removeItem('sc_is_confirm_tab');
+      window.location.href = `${window.location.origin}${window.location.pathname}#/`;
       window.location.reload();
-    } catch (error) {
-      if (error.code === 'auth/email-already-in-use') {
-        alert("❌ This email is already registered. Please switch to Log In.");
-        setIsRegister(false);
-      } else {
-        alert("❌ Registration failed: " + error.message);
-      }
-    }
-  };
-
-  const handleCheckVerified = async () => {
-    if (!auth.currentUser) {
-      setPendingEmailVerify(false);
-      return;
-    }
-    setVerifying(true);
-    try {
-      await auth.currentUser.reload();
-      if (auth.currentUser.emailVerified) {
-        await updateDoc(doc(db, "users", auth.currentUser.uid), { emailVerified: true });
-        setPendingEmailVerify(false);
-        window.location.reload();
-      } else {
-        setVerificationMsg("⏳ Not verified yet. Please click the link in your email (check Spam too) and try again.");
-      }
     } catch (err) {
-      setVerificationMsg("❌ Error checking verification: " + err.message);
+      alert('❌ Failed to create profile: ' + err.message);
     } finally {
-      setVerifying(false);
-    }
-  };
-
-  const handleResendVerification = async () => {
-    if (!auth.currentUser || resendCooldown > 0) return;
-    try {
-      await sendEmailVerification(auth.currentUser);
-      setResendCooldown(30);
-      setVerificationMsg(`📧 New verification link sent to ${auth.currentUser.email || email}.`);
-    } catch (err) {
-      setVerificationMsg("❌ Could not resend right now: " + err.message);
+      setSavingProfile(false);
     }
   };
 
@@ -439,24 +357,15 @@ export default function Login() {
 
   return (
     <div style={{
-      display: 'flex',
-      flexDirection: 'column',
-      justifyContent: 'center',
-      alignItems: 'center',
-      minHeight: '85vh',
-      padding: '20px 14px',
+      display: 'flex', flexDirection: 'column', justifyContent: 'center',
+      alignItems: 'center', minHeight: '85vh', padding: '20px 14px',
       backgroundColor: 'var(--fb-bg)'
     }}>
-      <div id="recaptcha-container" />
-
       {/* Brand Header */}
       <div style={{ textAlign: 'center', marginBottom: '20px' }}>
         <h1 style={{
-          fontSize: '32px',
-          fontWeight: '800',
-          color: 'var(--fb-blue)',
-          margin: '0 0 4px 0',
-          letterSpacing: '-0.8px'
+          fontSize: '32px', fontWeight: '800', color: 'var(--fb-blue)',
+          margin: '0 0 4px 0', letterSpacing: '-0.8px'
         }}>
           studentconnect
         </h1>
@@ -466,43 +375,26 @@ export default function Login() {
       </div>
 
       <div className="fb-lite-card" style={{
-        maxWidth: '400px',
-        width: '100%',
-        padding: '24px 20px',
-        margin: '0 auto'
+        maxWidth: '400px', width: '100%', padding: '24px 20px', margin: '0 auto'
       }}>
-        {pendingEmailVerify ? (
-          <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div style={{ fontSize: '42px', lineHeight: 1 }}>📧</div>
-            <h2 style={{ margin: 0, fontSize: '18px', color: 'var(--fb-text)' }}>Verify Your Email</h2>
-            <p style={{ margin: 0, fontSize: '13px', color: 'var(--fb-text-secondary)', lineHeight: 1.5 }}>
-              {verificationMsg || `We sent a verification link to ${email}.`}
-            </p>
-            <button type="button" onClick={handleCheckVerified} disabled={verifying} className="fb-lite-btn fb-lite-btn-success" style={{ padding: '12px', fontSize: '14px', fontWeight: '700' }}>
-              {verifying ? 'Checking...' : '✅ I Have Verified My Email'}
-            </button>
-            <button type="button" onClick={handleResendVerification} disabled={resendCooldown > 0} className="fb-lite-btn fb-lite-btn-secondary" style={{ padding: '10px', fontSize: '13px' }}>
-              {resendCooldown > 0 ? `🔄 Resend Email (${resendCooldown}s)` : '🔄 Resend Verification Email'}
-            </button>
-          </div>
-        ) : step === 'contact' ? (
-          /* ── Step 1: Enter Email or Phone Number + Next ── */
-          <form onSubmit={handleContactNext} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+
+        {step === 'email' && (
+          <form onSubmit={handleEmailNext} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             <div style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: '34px', marginBottom: '6px' }}>🔐</div>
+              <div style={{ fontSize: '34px', marginBottom: '6px' }}>📧</div>
               <h2 style={{ margin: '0 0 4px 0', fontSize: '18px', color: 'var(--fb-text)' }}>
-                Two-Step Verification
+                Email Verification
               </h2>
               <p style={{ margin: 0, fontSize: '12px', color: 'var(--fb-text-secondary)' }}>
-                Enter your Email or Phone Number to continue
+                Enter your Email address to log in or create an account
               </p>
             </div>
 
             <input
-              type="text"
-              placeholder="Email address or Phone number"
-              value={contactInput}
-              onChange={(e) => setContactInput(e.target.value)}
+              type="email"
+              placeholder="Email address"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
               required
               style={inputStyle}
             />
@@ -519,190 +411,130 @@ export default function Login() {
               className="fb-lite-btn fb-lite-btn-primary"
               style={{ padding: '12px', fontSize: '15px', fontWeight: '700' }}
             >
-              {stepLoading ? 'Sending...' : 'Next →'}
+              {stepLoading ? 'Sending Email...' : 'Next →'}
             </button>
           </form>
-        ) : step === 'verify' ? (
-          /* ── Step 2: Code Input Screen ── */
-          <form onSubmit={handleVerifyCode} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div style={{ textAlign: 'center' }}>
-              <div style={{ fontSize: '34px', marginBottom: '6px' }}>📩</div>
-              <h2 style={{ margin: '0 0 4px 0', fontSize: '18px', color: 'var(--fb-text)' }}>
-                Verify {contactType === 'phone' ? 'Phone Number' : 'Email'}
-              </h2>
-              <p style={{ margin: 0, fontSize: '12px', color: 'var(--fb-text-secondary)', lineHeight: 1.4 }}>
-                {stepInfo || `Verifying ${verifiedContact}`}
-              </p>
+        )}
+
+        {step === 'waiting' && (
+          <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div style={{ fontSize: '42px', lineHeight: 1 }}>📬</div>
+            <h2 style={{ margin: 0, fontSize: '18px', color: 'var(--fb-text)' }}>Check Your Email</h2>
+            <p style={{ margin: 0, fontSize: '13px', color: 'var(--fb-text-secondary)', lineHeight: 1.5 }}>
+              We sent a verification email from <strong>Student Connect</strong> to:<br />
+              <strong style={{ color: 'var(--fb-text)' }}>{verifiedEmail}</strong>
+            </p>
+            <div style={{
+              fontSize: '12px', color: 'var(--fb-blue)', fontWeight: '600',
+              background: 'rgba(24,119,242,0.08)', padding: '10px', borderRadius: '8px'
+            }}>
+              ⏳ Keep this tab open. Open your email (check Spam too) and click <strong>Yes</strong> to log in automatically right here!
             </div>
+            <button
+              type="button"
+              onClick={() => { setStep('email'); setStepError(''); }}
+              style={{ background: 'none', border: 'none', color: 'var(--fb-text-secondary)', cursor: 'pointer', fontSize: '13px' }}
+            >
+              ← Use a different email
+            </button>
+          </div>
+        )}
 
-            {contactType === 'phone' ? (
-              <>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  placeholder="Enter 6-digit SMS code"
-                  value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value)}
-                  required
-                  style={{ ...inputStyle, textAlign: 'center', letterSpacing: '6px', fontSize: '18px', fontWeight: 'bold' }}
-                />
-                <button
-                  type="submit"
-                  disabled={stepLoading}
-                  className="fb-lite-btn fb-lite-btn-success"
-                  style={{ padding: '12px', fontSize: '15px', fontWeight: '700' }}
-                >
-                  {stepLoading ? 'Verifying...' : 'Verify Code'}
-                </button>
-              </>
-            ) : (
-              <>
-                {stepError && (
-                  <button
-                    type="submit"
-                    className="fb-lite-btn fb-lite-btn-success"
-                    style={{ padding: '12px', fontSize: '14px', fontWeight: '700' }}
-                  >
-                    Continue to Log In / Sign Up →
-                  </button>
-                )}
-                {!stepError && (
-                  <div style={{ fontSize: '12px', color: 'var(--fb-blue)', textAlign: 'center', fontWeight: '600', padding: '8px', background: 'rgba(24,119,242,0.08)', borderRadius: '6px' }}>
-                    ⏳ Waiting for you to click the link in your email...
-                  </div>
-                )}
-              </>
-            )}
-
+        {step === 'confirm' && (
+          <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div style={{ fontSize: '40px', lineHeight: 1 }}>🔐</div>
+            <h2 style={{ margin: 0, fontSize: '18px', color: 'var(--fb-text)' }}>Confirm Login</h2>
+            <p style={{ margin: 0, fontSize: '13px', color: 'var(--fb-text-secondary)', lineHeight: 1.5 }}>
+              Approve sign in to <strong>Student Connect</strong> for:<br />
+              <strong style={{ color: 'var(--fb-text)' }}>{confirmEmail || 'your email'}</strong>?
+            </p>
             {stepError && (
               <div style={{ fontSize: '12px', color: 'var(--fb-red)', fontWeight: '600', background: 'rgba(250,56,62,0.08)', padding: '8px 10px', borderRadius: '6px' }}>
                 {stepError}
               </div>
             )}
+            <div style={{ display: 'flex', gap: '10px' }}>
+              <button
+                type="button"
+                onClick={handleConfirmYes}
+                disabled={stepLoading}
+                className="fb-lite-btn fb-lite-btn-success"
+                style={{ flex: 1, padding: '12px', fontSize: '14px', fontWeight: '700' }}
+              >
+                {stepLoading ? 'Verifying...' : '✅ Yes'}
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmNo}
+                disabled={stepLoading}
+                className="fb-lite-btn fb-lite-btn-danger"
+                style={{ flex: 1, padding: '12px', fontSize: '14px', fontWeight: '700' }}
+              >
+                ❌ No
+              </button>
+            </div>
+          </div>
+        )}
+
+        {step === 'confirmed_tab' && (
+          <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontSize: '44px', lineHeight: 1 }}>✅</div>
+            <h2 style={{ margin: 0, fontSize: '18px', color: 'var(--fb-green)' }}>Verified!</h2>
+            <p style={{ margin: 0, fontSize: '13px', color: 'var(--fb-text-secondary)', lineHeight: 1.5 }}>
+              Your email <strong>{verifiedEmail}</strong> is verified. You can close this tab and return to your previous tab — it is logging you in automatically!
+            </p>
+          </div>
+        )}
+
+        {step === 'cancelled_tab' && (
+          <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontSize: '44px', lineHeight: 1 }}>❌</div>
+            <h2 style={{ margin: 0, fontSize: '18px', color: 'var(--fb-red)' }}>Login Cancelled</h2>
+            <p style={{ margin: 0, fontSize: '13px', color: 'var(--fb-text-secondary)' }}>
+              You can close this tab now.
+            </p>
+          </div>
+        )}
+
+        {step === 'signup' && (
+          <form onSubmit={handleCompleteSignup} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ textAlign: 'center', marginBottom: '4px' }}>
+              <h2 style={{ margin: '0 0 4px 0', fontSize: '18px', color: 'var(--fb-text)' }}>Complete Sign Up</h2>
+              <div style={{
+                fontSize: '12px', color: 'var(--fb-green)', fontWeight: '700',
+                background: 'rgba(49,162,76,0.1)', padding: '6px 10px', borderRadius: '6px',
+                wordBreak: 'break-all'
+              }}>
+                ✅ Verified Email: {verifiedEmail || auth.currentUser?.email}
+              </div>
+            </div>
+
+            <input type="text" placeholder="Full Name" value={name} onChange={e => setName(e.target.value)} required style={inputStyle} />
+            <input type="text" placeholder="College / University Name" value={collegeName} onChange={e => setCollegeName(e.target.value)} required style={inputStyle} />
+            <input type="text" placeholder="Department" value={dept} onChange={e => setDept(e.target.value)} required style={inputStyle} />
+            <input type="text" placeholder="Class / Year (e.g. Honours 3rd Year)" value={studentClass} onChange={e => setStudentClass(e.target.value)} required style={inputStyle} />
+
+            <div style={{ border: '1px dashed var(--fb-card-border)', padding: '12px', borderRadius: '6px', textAlign: 'center', backgroundColor: 'var(--fb-hover)' }}>
+              <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: 'bold', color: 'var(--fb-text)' }}>
+                📸 Profile / ID Card Photo (Required)
+              </label>
+              <input type="file" accept="image/*" onChange={handleImageChange} required={!tempPhoto} style={{ fontSize: '12px', width: '100%', cursor: 'pointer' }} />
+              {tempPhoto && (
+                <img src={tempPhoto} alt="Preview" style={{ width: '60px', height: '70px', marginTop: '8px', objectFit: 'cover', borderRadius: '4px', border: '1px solid var(--fb-card-border)' }} />
+              )}
+            </div>
 
             <button
-              type="button"
-              onClick={() => { setStep('contact'); setStepError(''); setOtpCode(''); }}
-              style={{ background: 'none', border: 'none', color: 'var(--fb-blue)', cursor: 'pointer', fontSize: '13px', fontWeight: '600' }}
+              type="submit"
+              disabled={savingProfile}
+              className="fb-lite-btn fb-lite-btn-success"
+              style={{ padding: '12px', fontSize: '15px', fontWeight: '700', marginTop: '4px' }}
             >
-              ← Change Email / Phone
+              {savingProfile ? 'Creating Account...' : 'Create Account & Enter App'}
             </button>
           </form>
-        ) : (
-          /* ── Step 3: Unlocked Login / Sign Up Form (Instant Login) ── */
-          <>
-            <div style={{
-              display: 'flex',
-              backgroundColor: 'var(--fb-input-bg)',
-              borderRadius: '8px',
-              padding: '4px',
-              marginBottom: '16px',
-              gap: '4px'
-            }}>
-              <button
-                type="button"
-                onClick={() => { setIsRegister(false); setShowPassword(false); }}
-                style={{
-                  flex: 1, padding: '8px', border: 'none', borderRadius: '6px', fontSize: '13px', fontWeight: '700', cursor: 'pointer',
-                  backgroundColor: !isRegister ? 'var(--fb-card)' : 'transparent',
-                  color: !isRegister ? 'var(--fb-blue)' : 'var(--fb-text-secondary)',
-                  boxShadow: !isRegister ? '0 1px 3px rgba(0,0,0,0.1)' : 'none'
-                }}
-              >
-                Log In
-              </button>
-              <button
-                type="button"
-                onClick={() => { setIsRegister(true); setShowPassword(false); }}
-                style={{
-                  flex: 1, padding: '8px', border: 'none', borderRadius: '6px', fontSize: '13px', fontWeight: '700', cursor: 'pointer',
-                  backgroundColor: isRegister ? 'var(--fb-card)' : 'transparent',
-                  color: isRegister ? 'var(--fb-blue)' : 'var(--fb-text-secondary)',
-                  boxShadow: isRegister ? '0 1px 3px rgba(0,0,0,0.1)' : 'none'
-                }}
-              >
-                Sign Up
-              </button>
-            </div>
-
-            <div style={{
-              fontSize: '12px', color: 'var(--fb-green)', fontWeight: '700',
-              background: 'rgba(49,162,76,0.1)', padding: '8px 12px', borderRadius: '6px',
-              marginBottom: '12px', textAlign: 'center', wordBreak: 'break-all'
-            }}>
-              ✅ Verified: {verifiedContact || email || phone}
-            </div>
-
-            <form onSubmit={isRegister ? handleRegister : handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {isRegister && (
-                <>
-                  <input type="text" placeholder="Full Name" value={name} onChange={e => setName(e.target.value)} required style={inputStyle} />
-                  <input type="text" placeholder="College / University Name" value={collegeName} onChange={e => setCollegeName(e.target.value)} required style={inputStyle} />
-                  <input type="text" placeholder="Department" value={dept} onChange={e => setDept(e.target.value)} required style={inputStyle} />
-                  <input type="text" placeholder="Class / Year (e.g. Honours 3rd Year)" value={studentClass} onChange={e => setStudentClass(e.target.value)} required style={inputStyle} />
-                  <div style={{ border: '1px dashed var(--fb-card-border)', padding: '12px', borderRadius: '6px', textAlign: 'center', backgroundColor: 'var(--fb-hover)' }}>
-                    <label style={{ display: 'block', marginBottom: '6px', fontSize: '12px', fontWeight: 'bold', color: 'var(--fb-text)' }}>
-                      📸 Profile / ID Card Photo (Required)
-                    </label>
-                    <input type="file" accept="image/*" onChange={handleImageChange} required={!tempPhoto} style={{ fontSize: '12px', width: '100%', cursor: 'pointer' }} />
-                    {tempPhoto && (
-                      <img src={tempPhoto} alt="Preview" style={{ width: '60px', height: '70px', marginTop: '8px', objectFit: 'cover', borderRadius: '4px', border: '1px solid var(--fb-card-border)' }} />
-                    )}
-                  </div>
-                </>
-              )}
-
-              <div style={{ position: 'relative', width: '100%' }}>
-                <input
-                  type={showPassword ? "text" : "password"}
-                  placeholder="Password"
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  required
-                  style={{ ...inputStyle, paddingRight: '40px' }}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  style={{
-                    position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)',
-                    background: 'none', border: 'none', cursor: 'pointer', padding: '0', display: 'flex', alignItems: 'center', color: 'var(--fb-text-muted)'
-                  }}
-                  title={showPassword ? "Hide password" : "Show password"}
-                >
-                  {showPassword ? <EyeOffIcon /> : <EyeIcon />}
-                </button>
-              </div>
-
-              <button
-                type="submit"
-                className={`fb-lite-btn ${isRegister ? 'fb-lite-btn-success' : 'fb-lite-btn-primary'}`}
-                style={{ padding: '12px', fontSize: '15px', fontWeight: '700', marginTop: '6px' }}
-              >
-                {isRegister ? "Create Account & Log In" : "Log In"}
-              </button>
-            </form>
-
-            <div style={{ borderTop: '1px solid var(--fb-divider)', marginTop: '16px', paddingTop: '12px', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <button
-                type="button"
-                onClick={() => setIsRegister(!isRegister)}
-                className={`fb-lite-btn ${isRegister ? 'fb-lite-btn-secondary' : 'fb-lite-btn-success'}`}
-                style={{ fontSize: '13px' }}
-              >
-                {isRegister ? "Already have an account? Log In" : "Create New Student Account"}
-              </button>
-              <button
-                type="button"
-                onClick={() => { setStep('contact'); setStepError(''); }}
-                style={{ background: 'none', border: 'none', color: 'var(--fb-text-secondary)', cursor: 'pointer', fontSize: '12px' }}
-              >
-                ← Back to Verification
-              </button>
-            </div>
-          </>
         )}
+
       </div>
     </div>
   );

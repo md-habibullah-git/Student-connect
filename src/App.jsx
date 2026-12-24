@@ -164,8 +164,9 @@ export default function App() {
     );
   }
 
-  // Access validation for authorized users
-  const isAuthUser = Boolean(user && !isBlocked && (isApproved || isAdmin));
+  // Access validation for authorized users (keep email-link confirmation tab on <Login />)
+  const isConfirmTab = window.sessionStorage.getItem('sc_is_confirm_tab') === '1' || window.location.href.includes('apiKey=');
+  const isAuthUser = Boolean(user && !isBlocked && !isConfirmTab && (isApproved || isAdmin));
 
   return (
     <Router>
