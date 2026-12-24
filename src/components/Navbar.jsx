@@ -415,6 +415,8 @@ export default function Navbar({ isAdmin, theme, toggleTheme }) {
                 <button
                   onClick={async () => {
                     try {
+                      window.localStorage.removeItem('sc_verified_session');
+                      window.sessionStorage.removeItem('sc_is_confirm_tab');
                       await signOut(auth);
                       navigate('/login');
                     } catch (err) {

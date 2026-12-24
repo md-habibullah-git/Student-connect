@@ -40,11 +40,18 @@ export default function App() {
         unsubscribeUser = null;
       }
       if (currentUser) {
-        setUser(currentUser);
+        let verifiedSession = null;
+        try {
+          const raw = window.localStorage.getItem('sc_verified_session');
+          if (raw) verifiedSession = JSON.parse(raw);
+        } catch { /* ignore */ }
+
+        const targetUid = verifiedSession?.uid || currentUser.uid;
+        setUser(verifiedSession?.uid ? { ...currentUser, uid: verifiedSession.uid, email: verifiedSession.email || currentUser.email } : currentUser);
 
         // Check blocked_users immediately
         const contactCandidates = [
-          currentUser.email?.toLowerCase().trim(),
+          (verifiedSession?.email || currentUser.email)?.toLowerCase().trim(),
           currentUser.phoneNumber?.trim()
         ].filter(Boolean);
 
@@ -54,6 +61,7 @@ export default function App() {
               query(collection(db, "blocked_users"), where("contact", "in", contactCandidates))
             );
             if (!blockedSnap.empty) {
+              window.localStorage.removeItem('sc_verified_session');
               setIsBlocked(true);
               setIsAdmin(false);
               setIsApproved(false);
@@ -67,7 +75,7 @@ export default function App() {
           }
         }
 
-        const userRef = doc(db, "users", currentUser.uid);
+        const userRef = doc(db, "users", targetUid);
         let sawExistingDoc = false;
         unsubscribeUser = onSnapshot(userRef, (docSnap) => {
           if (docSnap.exists()) {
@@ -165,7 +173,7 @@ export default function App() {
   }
 
   // Access validation for authorized users (keep email-link confirmation tab on <Login />)
-  const isConfirmTab = window.sessionStorage.getItem('sc_is_confirm_tab') === '1' || window.location.href.includes('apiKey=');
+  const isConfirmTab = window.sessionStorage.getItem('sc_is_confirm_tab') === '1' || window.location.href.includes('apiKey=') || window.location.hash.includes('action=yes') || window.location.hash.includes('action=no');
   const isAuthUser = Boolean(user && !isBlocked && !isConfirmTab && (isApproved || isAdmin));
 
   return (

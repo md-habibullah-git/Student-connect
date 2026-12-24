@@ -5,12 +5,27 @@ import {
   updateProfile,
   sendSignInLinkToEmail,
   isSignInWithEmailLink,
-  signInWithEmailLink
+  signInWithEmailLink,
+  signInAnonymously
 } from 'firebase/auth';
-import { doc, setDoc, getDoc, onSnapshot, collection, query, where, getDocs } from 'firebase/firestore';
+import { doc, setDoc, getDoc, onSnapshot, collection, query, where, getDocs, addDoc } from 'firebase/firestore';
+
+// ── 100% Free EmailJS Configuration (200 emails/month free, no credit card) ──
+// Replace these 3 values (or set VITE_EMAILJS_* in .env) from https://www.emailjs.com/
+const EMAILJS_SERVICE_ID = import.meta.env.VITE_EMAILJS_SERVICE_ID || 'YOUR_EMAILJS_SERVICE_ID';
+const EMAILJS_TEMPLATE_ID = import.meta.env.VITE_EMAILJS_TEMPLATE_ID || 'YOUR_EMAILJS_TEMPLATE_ID';
+const EMAILJS_PUBLIC_KEY = import.meta.env.VITE_EMAILJS_PUBLIC_KEY || 'YOUR_EMAILJS_PUBLIC_KEY';
+
+const isEmailJSConfigured = () =>
+  EMAILJS_SERVICE_ID &&
+  EMAILJS_TEMPLATE_ID &&
+  EMAILJS_PUBLIC_KEY &&
+  !EMAILJS_SERVICE_ID.startsWith('YOUR_') &&
+  !EMAILJS_TEMPLATE_ID.startsWith('YOUR_') &&
+  !EMAILJS_PUBLIC_KEY.startsWith('YOUR_');
 
 export default function Login() {
-  // 'email' -> 'waiting' (same tab listening) -> 'confirm' (email link tab Yes/No) -> 'confirmed_tab' -> 'signup' (if new user)
+  // 'email' | 'waiting' | 'confirm' | 'confirmed_tab' | 'failed_tab' | 'cancelled_tab' | 'signup'
   const [step, setStep] = useState('email');
   const [email, setEmail] = useState('');
   const [verifiedEmail, setVerifiedEmail] = useState('');
@@ -77,19 +92,83 @@ export default function Login() {
     }
   };
 
-  // Check on mount:
-  // 1) If this tab was opened from the verification email link -> show Yes/No confirmation screen
-  // 2) If user is already Firebase-signed-in (verified) but has no Firestore profile -> show Sign Up form
+  // Validate that the original waiting tab (Screenshot 3) is still actively open
+  const verifyWaitingTabIsOpen = async (sid) => {
+    if (!sid) return false;
+    try {
+      const reqSnap = await getDoc(doc(db, 'login_requests', sid));
+      if (!reqSnap.exists()) return false;
+      const data = reqSnap.data();
+      const isHeartbeatFresh = Date.now() - (data.lastHeartbeat || 0) < 15000;
+      return data.isWaitingTabOpen === true && isHeartbeatFresh;
+    } catch {
+      return false;
+    }
+  };
+
+  // Check on mount for:
+  // 1) Direct Yes / No button click from EmailJS email (?action=yes|no&sid=...)
+  // 2) Firebase Email Link fallback (isSignInWithEmailLink)
+  // 3) Already-verified session with no profile -> Sign Up
   useEffect(() => {
     const fullHref = window.location.href;
+    const hashQueryPart = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : '';
+    const searchPart = fullHref.includes('?') ? fullHref.split('?')[1].split('#')[0] : '';
+    const params = new URLSearchParams(hashQueryPart || searchPart);
+    const action = params.get('action');
+    const sid = params.get('sid') || '';
+    const linkEmail = (params.get('email') || window.localStorage.getItem('sc_email_for_signin') || '').toLowerCase().trim();
+
+    if (action === 'yes' || action === 'no') {
+      window.sessionStorage.setItem('sc_is_confirm_tab', '1');
+      (async () => {
+        if (action === 'no') {
+          if (sid) {
+            await setDoc(doc(db, 'login_requests', sid), { status: 'rejected', isWaitingTabOpen: false }, { merge: true }).catch(() => {});
+            window.localStorage.setItem(`sc_auth_${sid}`, 'rejected');
+          }
+          setStep('cancelled_tab');
+          return;
+        }
+
+        // action === 'yes' -> strictly verify Screenshot 3 waiting tab is still open
+        const stillOpen = await verifyWaitingTabIsOpen(sid);
+        if (!stillOpen) {
+          if (sid) {
+            await setDoc(doc(db, 'login_requests', sid), { status: 'expired' }, { merge: true }).catch(() => {});
+            window.localStorage.setItem(`sc_auth_${sid}`, 'expired');
+          }
+          setStep('failed_tab');
+          return;
+        }
+
+        if (await isEmailBlocked(linkEmail)) {
+          setStep('failed_tab');
+          return;
+        }
+
+        await setDoc(doc(db, 'login_requests', sid), {
+          status: 'approved',
+          email: linkEmail,
+          approvedAt: Date.now()
+        }, { merge: true });
+
+        try {
+          const bc = new BroadcastChannel('sc_auth_sync');
+          bc.postMessage({ type: 'approved', sid, email: linkEmail });
+          bc.close();
+        } catch {
+          /* ignore */
+        }
+        window.localStorage.setItem(`sc_auth_${sid}`, 'approved');
+        setVerifiedEmail(linkEmail);
+        setStep('confirmed_tab');
+      })();
+      return;
+    }
+
     if (isSignInWithEmailLink(auth, fullHref)) {
       window.sessionStorage.setItem('sc_is_confirm_tab', '1');
-      const queryPart = fullHref.includes('?') ? fullHref.split('?')[1].split('#')[0] : '';
-      const hashQueryPart = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : '';
-      const params = new URLSearchParams(hashQueryPart || queryPart);
-      const sid = params.get('sid') || '';
-      const linkEmail = (params.get('email') || window.localStorage.getItem('sc_email_for_signin') || '').toLowerCase().trim();
-
       setConfirmUrl(fullHref);
       setConfirmSid(sid);
       setConfirmEmail(linkEmail);
@@ -109,34 +188,67 @@ export default function Login() {
     }
   }, []);
 
-  // Original waiting tab: listen in real-time via Firestore + BroadcastChannel + localStorage
+  // Waiting tab (Screenshot 3): heartbeat + real-time listener + strict close/unload tracking
   useEffect(() => {
     if (step !== 'waiting' || !sessionId) return;
 
+    const reqRef = doc(db, 'login_requests', sessionId);
+    setDoc(reqRef, { isWaitingTabOpen: true, lastHeartbeat: Date.now() }, { merge: true }).catch(() => {});
+
+    const heartbeatTimer = setInterval(() => {
+      setDoc(reqRef, { isWaitingTabOpen: true, lastHeartbeat: Date.now() }, { merge: true }).catch(() => {});
+    }, 4000);
+
+    const markClosed = () => {
+      setDoc(reqRef, { isWaitingTabOpen: false }, { merge: true }).catch(() => {});
+    };
+    window.addEventListener('beforeunload', markClosed);
+
     const handleApproval = async () => {
+      clearInterval(heartbeatTimer);
       try {
-        if (auth.currentUser) {
-          const userDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
-          if (userDoc.exists()) {
-            window.location.reload();
-          } else {
-            setVerifiedEmail(auth.currentUser.email?.toLowerCase().trim() || email);
-            setStep('signup');
-          }
+        const targetEmail = (verifiedEmail || email).toLowerCase().trim();
+        // Ensure a Firebase Auth session exists on this tab if EmailJS was used
+        if (!auth.currentUser) {
+          await signInAnonymously(auth).catch(() => {});
         }
-      } catch {
-        /* ignore */
+
+        // Check if an existing user profile exists in Firestore by email
+        const qUsers = query(collection(db, 'users'), where('email', '==', targetEmail));
+        const usersSnap = await getDocs(qUsers);
+
+        if (!usersSnap.empty) {
+          const existingDoc = usersSnap.docs[0];
+          const existingData = existingDoc.data();
+          window.localStorage.setItem('sc_verified_session', JSON.stringify({
+            uid: existingData.uid || existingDoc.id,
+            email: targetEmail,
+            verifiedAt: Date.now()
+          }));
+          window.location.reload();
+        } else {
+          setVerifiedEmail(targetEmail);
+          setStep('signup');
+        }
+      } catch (err) {
+        setStep('email');
+        setStepError('❌ Login error: ' + err.message);
       }
     };
 
-    const unsubDoc = onSnapshot(doc(db, 'login_requests', sessionId), (snap) => {
+    const unsubDoc = onSnapshot(reqRef, (snap) => {
       if (!snap.exists()) return;
       const data = snap.data();
       if (data.status === 'approved') {
         handleApproval();
       } else if (data.status === 'rejected') {
+        clearInterval(heartbeatTimer);
         setStep('email');
-        setStepError('❌ Verification was cancelled.');
+        setStepError('❌ Login was cancelled from your email.');
+      } else if (data.status === 'expired') {
+        clearInterval(heartbeatTimer);
+        setStep('email');
+        setStepError('❌ Verification failed because the waiting screen was closed or inactive.');
       }
     });
 
@@ -148,12 +260,12 @@ export default function Login() {
           if (event.data.type === 'approved') handleApproval();
           else if (event.data.type === 'rejected') {
             setStep('email');
-            setStepError('❌ Verification was cancelled.');
+            setStepError('❌ Login was cancelled from your email.');
           }
         }
       };
     } catch {
-      /* BroadcastChannel not supported */
+      /* ignore */
     }
 
     const onStorage = (e) => {
@@ -161,20 +273,23 @@ export default function Login() {
         if (e.newValue === 'approved') handleApproval();
         else if (e.newValue === 'rejected') {
           setStep('email');
-          setStepError('❌ Verification was cancelled.');
+          setStepError('❌ Login was cancelled from your email.');
         }
       }
     };
     window.addEventListener('storage', onStorage);
 
     return () => {
-      unsubDoc();
-      if (bc) bc.close();
+      clearInterval(heartbeatTimer);
+      window.removeEventListener('beforeunload', markClosed);
       window.removeEventListener('storage', onStorage);
+      if (bc) bc.close();
+      unsubDoc();
+      markClosed();
     };
-  }, [step, sessionId, email]);
+  }, [step, sessionId, verifiedEmail, email]);
 
-  // Step 1: Enter Email -> Send Verification Link
+  // Step 1: Enter Email -> Send Verification Email with Yes/No Buttons
   const handleEmailNext = async (e) => {
     e.preventDefault();
     setStepError('');
@@ -205,47 +320,99 @@ export default function Login() {
       await setDoc(doc(db, 'login_requests', sid), {
         email: normalizedEmail,
         status: 'pending',
+        isWaitingTabOpen: true,
+        lastHeartbeat: Date.now(),
         createdAt: Date.now()
       });
 
-      const continueUrl = `${window.location.origin}${window.location.pathname}#/login?sid=${encodeURIComponent(sid)}&email=${encodeURIComponent(normalizedEmail)}`;
-      await sendSignInLinkToEmail(auth, normalizedEmail, {
-        url: continueUrl,
-        handleCodeInApp: true
-      });
+      const baseUrl = `${window.location.origin}${window.location.pathname}`;
+      const yesUrl = `${baseUrl}#/login?action=yes&sid=${encodeURIComponent(sid)}&email=${encodeURIComponent(normalizedEmail)}`;
+      const noUrl = `${baseUrl}#/login?action=no&sid=${encodeURIComponent(sid)}&email=${encodeURIComponent(normalizedEmail)}`;
+
+      if (isEmailJSConfigured()) {
+        const htmlBody = `
+          <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #e4e6eb; border-radius: 10px; background: #ffffff;">
+            <h2 style="color: #1877f2; margin-top: 0;">Student Connect Verification</h2>
+            <p style="color: #333; font-size: 14px; line-height: 1.5;">
+              Did you just request to log in or create an account with <strong>${normalizedEmail}</strong>?
+            </p>
+            <div style="margin: 24px 0; display: flex; gap: 12px;">
+              <a href="${yesUrl}" style="background-color: #28a745; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block; margin-right: 10px;">
+                ✅ Yes
+              </a>
+              <a href="${noUrl}" style="background-color: #dc3545; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">
+                ❌ No
+              </a>
+            </div>
+            <p style="color: #777; font-size: 12px;">
+              Note: Keep the Student Connect verification tab open while clicking Yes.
+            </p>
+          </div>
+        `;
+
+        const res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            service_id: EMAILJS_SERVICE_ID,
+            template_id: EMAILJS_TEMPLATE_ID,
+            user_id: EMAILJS_PUBLIC_KEY,
+            template_params: {
+              to_email: normalizedEmail,
+              from_name: 'Student Connect',
+              subject: 'Verify your Student Connect login',
+              yes_url: yesUrl,
+              no_url: noUrl,
+              html_message: htmlBody
+            }
+          })
+        });
+
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error(errText || 'EmailJS send failed');
+        }
+      } else {
+        // Fallback to Firebase Email Link if EmailJS keys are not yet configured
+        const continueUrl = `${baseUrl}#/login?sid=${encodeURIComponent(sid)}&email=${encodeURIComponent(normalizedEmail)}`;
+        await sendSignInLinkToEmail(auth, normalizedEmail, {
+          url: continueUrl,
+          handleCodeInApp: true
+        });
+      }
 
       window.localStorage.setItem('sc_email_for_signin', normalizedEmail);
       setSessionId(sid);
       setVerifiedEmail(normalizedEmail);
       setStep('waiting');
     } catch (err) {
-      if (err.code === 'auth/operation-not-allowed') {
-        setStepError('⚠️ Enable "Email link (passwordless sign-in)" in Firebase Console → Authentication → Sign-in method → Email/Password.');
-      } else {
-        setStepError('❌ Failed to send verification email: ' + err.message);
-      }
+      setStepError('❌ Failed to send verification email: ' + err.message);
     } finally {
       setStepLoading(false);
     }
   };
 
-  // Confirmation Tab: User clicks "Yes, Approve Login"
+  // Fallback Firebase Email Link Yes/No buttons
   const handleConfirmYes = async () => {
     setStepError('');
     setStepLoading(true);
     try {
-      let targetEmail = confirmEmail;
-      if (!targetEmail) {
-        targetEmail = (window.prompt('Please enter your email address to confirm:') || '').toLowerCase().trim();
-      }
-      if (!targetEmail) {
-        setStepError('Email address is required to complete verification.');
+      const stillOpen = await verifyWaitingTabIsOpen(confirmSid);
+      if (!stillOpen) {
+        if (confirmSid) {
+          await setDoc(doc(db, 'login_requests', confirmSid), { status: 'expired' }, { merge: true }).catch(() => {});
+        }
+        setStep('failed_tab');
         setStepLoading(false);
         return;
       }
 
-      if (await isEmailBlocked(targetEmail)) {
-        setStepError('🚫 This email is blocked by an administrator.');
+      let targetEmail = confirmEmail;
+      if (!targetEmail) {
+        targetEmail = (window.prompt('Please enter your email address to confirm:') || '').toLowerCase().trim();
+      }
+      if (!targetEmail || (await isEmailBlocked(targetEmail))) {
+        setStep('failed_tab');
         setStepLoading(false);
         return;
       }
@@ -260,14 +427,11 @@ export default function Login() {
           email: targetEmail,
           approvedAt: Date.now()
         }, { merge: true }).catch(() => {});
-
         try {
           const bc = new BroadcastChannel('sc_auth_sync');
           bc.postMessage({ type: 'approved', sid: confirmSid, email: targetEmail });
           bc.close();
-        } catch {
-          /* ignore */
-        }
+        } catch { /* ignore */ }
         window.localStorage.setItem(`sc_auth_${confirmSid}`, 'approved');
       }
 
@@ -280,36 +444,24 @@ export default function Login() {
     }
   };
 
-  // Confirmation Tab: User clicks "No, Cancel"
   const handleConfirmNo = async () => {
     if (confirmSid) {
       await setDoc(doc(db, 'login_requests', confirmSid), { status: 'rejected' }, { merge: true }).catch(() => {});
-      try {
-        const bc = new BroadcastChannel('sc_auth_sync');
-        bc.postMessage({ type: 'rejected', sid: confirmSid });
-        bc.close();
-      } catch {
-        /* ignore */
-      }
       window.localStorage.setItem(`sc_auth_${confirmSid}`, 'rejected');
     }
     window.sessionStorage.removeItem('sc_is_confirm_tab');
     setStep('cancelled_tab');
   };
 
-  // Sign Up Profile Creation (Only shown if no existing user doc found after email verification)
+  // Sign Up Profile Creation (New User)
   const handleCompleteSignup = async (e) => {
     e.preventDefault();
-    if (!auth.currentUser) {
-      setStep('email');
-      return;
-    }
     if (!tempPhoto) {
       alert('🚨 Please select a profile photo for your ID card!');
       return;
     }
 
-    const lockedEmail = (auth.currentUser.email || verifiedEmail || '').toLowerCase().trim();
+    const lockedEmail = (auth.currentUser?.email || verifiedEmail || email || '').toLowerCase().trim();
     if (!lockedEmail) {
       alert('Verified email missing. Please verify your email again.');
       setStep('email');
@@ -318,9 +470,17 @@ export default function Login() {
 
     setSavingProfile(true);
     try {
-      await updateProfile(auth.currentUser, { displayName: name.trim() });
-      await setDoc(doc(db, 'users', auth.currentUser.uid), {
-        uid: auth.currentUser.uid,
+      let uid = auth.currentUser?.uid;
+      if (!uid) {
+        const anonCred = await signInAnonymously(auth).catch(() => null);
+        uid = anonCred?.user?.uid;
+      }
+
+      if (auth.currentUser) {
+        await updateProfile(auth.currentUser, { displayName: name.trim() }).catch(() => {});
+      }
+
+      const newUserPayload = {
         name: name.trim(),
         collegeName: collegeName.trim(),
         dept: dept.trim(),
@@ -331,8 +491,22 @@ export default function Login() {
         emailVerified: true,
         role: 'student',
         createdAt: Date.now()
-      });
+      };
 
+      if (uid) {
+        newUserPayload.uid = uid;
+        await setDoc(doc(db, 'users', uid), newUserPayload);
+      } else {
+        const createdRef = await addDoc(collection(db, 'users'), newUserPayload);
+        uid = createdRef.id;
+        await setDoc(doc(db, 'users', uid), { uid }, { merge: true });
+      }
+
+      window.localStorage.setItem('sc_verified_session', JSON.stringify({
+        uid,
+        email: lockedEmail,
+        verifiedAt: Date.now()
+      }));
       window.sessionStorage.removeItem('sc_is_confirm_tab');
       window.location.href = `${window.location.origin}${window.location.pathname}#/`;
       window.location.reload();
@@ -361,7 +535,6 @@ export default function Login() {
       alignItems: 'center', minHeight: '85vh', padding: '20px 14px',
       backgroundColor: 'var(--fb-bg)'
     }}>
-      {/* Brand Header */}
       <div style={{ textAlign: 'center', marginBottom: '20px' }}>
         <h1 style={{
           fontSize: '32px', fontWeight: '800', color: 'var(--fb-blue)',
@@ -454,22 +627,10 @@ export default function Login() {
               </div>
             )}
             <div style={{ display: 'flex', gap: '10px' }}>
-              <button
-                type="button"
-                onClick={handleConfirmYes}
-                disabled={stepLoading}
-                className="fb-lite-btn fb-lite-btn-success"
-                style={{ flex: 1, padding: '12px', fontSize: '14px', fontWeight: '700' }}
-              >
+              <button type="button" onClick={handleConfirmYes} disabled={stepLoading} className="fb-lite-btn fb-lite-btn-success" style={{ flex: 1, padding: '12px', fontSize: '14px', fontWeight: '700' }}>
                 {stepLoading ? 'Verifying...' : '✅ Yes'}
               </button>
-              <button
-                type="button"
-                onClick={handleConfirmNo}
-                disabled={stepLoading}
-                className="fb-lite-btn fb-lite-btn-danger"
-                style={{ flex: 1, padding: '12px', fontSize: '14px', fontWeight: '700' }}
-              >
+              <button type="button" onClick={handleConfirmNo} disabled={stepLoading} className="fb-lite-btn fb-lite-btn-danger" style={{ flex: 1, padding: '12px', fontSize: '14px', fontWeight: '700' }}>
                 ❌ No
               </button>
             </div>
@@ -481,7 +642,17 @@ export default function Login() {
             <div style={{ fontSize: '44px', lineHeight: 1 }}>✅</div>
             <h2 style={{ margin: 0, fontSize: '18px', color: 'var(--fb-green)' }}>Verified!</h2>
             <p style={{ margin: 0, fontSize: '13px', color: 'var(--fb-text-secondary)', lineHeight: 1.5 }}>
-              Your email <strong>{verifiedEmail}</strong> is verified. You can close this tab and return to your previous tab — it is logging you in automatically!
+              Verified! You may now return to your previous tab.
+            </p>
+          </div>
+        )}
+
+        {step === 'failed_tab' && (
+          <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontSize: '44px', lineHeight: 1 }}>❌</div>
+            <h2 style={{ margin: 0, fontSize: '18px', color: 'var(--fb-red)' }}>Verification Failed</h2>
+            <p style={{ margin: 0, fontSize: '13px', color: 'var(--fb-text-secondary)', lineHeight: 1.5 }}>
+              You closed or left the verification screen. Please go back and request a new verification email.
             </p>
           </div>
         )}
