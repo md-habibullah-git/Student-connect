@@ -13,7 +13,7 @@ import { doc, setDoc, getDoc, onSnapshot, collection, query, where, getDocs, add
 // ── 100% Free EmailJS Configuration (200 emails/month free, no credit card) ──
 // Replace these 3 values (or set VITE_EMAILJS_* in .env) from https://www.emailjs.com/
 const EMAILJS_SERVICE_ID = import.meta.env.VITE_EMAILJS_SERVICE_ID || 'service_3di3dvk';
-const EMAILJS_TEMPLATE_ID = import.meta.env.VITE_EMAILJS_TEMPLATE_ID || 'template_bbhp7nv';
+const EMAILJS_TEMPLATE_ID = import.meta.env.VITE_EMAILJS_TEMPLATE_ID || 'template_jh9m8qm';
 const EMAILJS_PUBLIC_KEY = import.meta.env.VITE_EMAILJS_PUBLIC_KEY || 'OwZzFJR_IWm-LJa69';
 
 const isEmailJSConfigured = () =>
