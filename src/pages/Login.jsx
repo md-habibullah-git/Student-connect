@@ -331,6 +331,7 @@ export default function Login() {
       const noUrl = `${baseUrl}#/login?action=no&sid=${encodeURIComponent(sid)}&email=${encodeURIComponent(normalizedEmail)}`;
 
       let sentViaEmailJS = false;
+      let emailJsFailure = '';
       if (isEmailJSConfigured()) {
         try {
           const htmlBody = `
@@ -379,22 +380,29 @@ export default function Login() {
             setFallbackNote('');
           } else {
             const errText = await res.text().catch(() => '');
-            setFallbackNote(`EmailJS (${res.status}): ${errText}`);
+            emailJsFailure = `EmailJS (${res.status}): ${errText}`;
+            setFallbackNote(emailJsFailure);
             console.warn('EmailJS limit/error, falling back to Firebase:', res.status, errText);
           }
         } catch (emailJsErr) {
-          setFallbackNote(`EmailJS error: ${emailJsErr.message}`);
+          emailJsFailure = `EmailJS error: ${emailJsErr.message}`;
+          setFallbackNote(emailJsFailure);
           console.warn('EmailJS unreachable, falling back to Firebase:', emailJsErr);
         }
       }
 
       if (!sentViaEmailJS) {
-        // Automatic fallback to Firebase Email Link when EmailJS limit runs out or fails
-        const continueUrl = `${baseUrl}#/login?sid=${encodeURIComponent(sid)}&email=${encodeURIComponent(normalizedEmail)}`;
-        await sendSignInLinkToEmail(auth, normalizedEmail, {
-          url: continueUrl,
-          handleCodeInApp: true
-        });
+        try {
+          // Automatic fallback to Firebase Email Link when EmailJS limit runs out or fails
+          const continueUrl = `${baseUrl}#/login?sid=${encodeURIComponent(sid)}&email=${encodeURIComponent(normalizedEmail)}`;
+          await sendSignInLinkToEmail(auth, normalizedEmail, {
+            url: continueUrl,
+            handleCodeInApp: true
+          });
+        } catch (fbErr) {
+          const detail = emailJsFailure ? `${emailJsFailure} | Firebase: ${fbErr.message}` : fbErr.message;
+          throw new Error(detail);
+        }
       }
 
       window.localStorage.setItem('sc_email_for_signin', normalizedEmail);
