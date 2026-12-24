@@ -32,6 +32,7 @@ export default function Login() {
   const [sessionId, setSessionId] = useState('');
   const [stepLoading, setStepLoading] = useState(false);
   const [stepError, setStepError] = useState('');
+  const [fallbackNote, setFallbackNote] = useState('');
   const [confirmUrl, setConfirmUrl] = useState('');
   const [confirmEmail, setConfirmEmail] = useState('');
   const [confirmSid, setConfirmSid] = useState('');
@@ -361,22 +362,28 @@ export default function Login() {
               user_id: EMAILJS_PUBLIC_KEY,
               template_params: {
                 to_email: normalizedEmail,
+                email: normalizedEmail,
+                to_name: normalizedEmail.split('@')[0],
                 from_name: 'Student Connect',
                 subject: 'Verify your Student Connect login',
                 yes_url: yesUrl,
                 no_url: noUrl,
-                html_message: htmlBody
+                html_message: htmlBody,
+                message: htmlBody
               }
             })
           });
 
           if (res.ok) {
             sentViaEmailJS = true;
+            setFallbackNote('');
           } else {
             const errText = await res.text().catch(() => '');
+            setFallbackNote(`EmailJS (${res.status}): ${errText}`);
             console.warn('EmailJS limit/error, falling back to Firebase:', res.status, errText);
           }
         } catch (emailJsErr) {
+          setFallbackNote(`EmailJS error: ${emailJsErr.message}`);
           console.warn('EmailJS unreachable, falling back to Firebase:', emailJsErr);
         }
       }
@@ -612,6 +619,11 @@ export default function Login() {
             }}>
               ⏳ Keep this tab open. Open your email (check Spam too) and click <strong>Yes</strong> to log in automatically right here!
             </div>
+            {fallbackNote && (
+              <div style={{ fontSize: '11px', color: 'var(--fb-text-secondary)', background: 'var(--fb-hover)', padding: '6px 8px', borderRadius: '6px', wordBreak: 'break-word' }}>
+                ℹ️ Fallback used ({fallbackNote})
+              </div>
+            )}
             <button
               type="button"
               onClick={() => { setStep('email'); setStepError(''); }}
