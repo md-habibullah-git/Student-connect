@@ -12,9 +12,9 @@ import { doc, setDoc, getDoc, onSnapshot, collection, query, where, getDocs, add
 
 // ── 100% Free EmailJS Configuration (200 emails/month free, no credit card) ──
 // Replace these 3 values (or set VITE_EMAILJS_* in .env) from https://www.emailjs.com/
-const EMAILJS_SERVICE_ID = import.meta.env.VITE_EMAILJS_SERVICE_ID || 'YOUR_EMAILJS_SERVICE_ID';
-const EMAILJS_TEMPLATE_ID = import.meta.env.VITE_EMAILJS_TEMPLATE_ID || 'YOUR_EMAILJS_TEMPLATE_ID';
-const EMAILJS_PUBLIC_KEY = import.meta.env.VITE_EMAILJS_PUBLIC_KEY || 'YOUR_EMAILJS_PUBLIC_KEY';
+const EMAILJS_SERVICE_ID = import.meta.env.VITE_EMAILJS_SERVICE_ID || 'service_3di3dvk';
+const EMAILJS_TEMPLATE_ID = import.meta.env.VITE_EMAILJS_TEMPLATE_ID || 'template_bbhp7nv';
+const EMAILJS_PUBLIC_KEY = import.meta.env.VITE_EMAILJS_PUBLIC_KEY || 'OwZzFJR_IWm-LJa69';
 
 const isEmailJSConfigured = () =>
   EMAILJS_SERVICE_ID &&
@@ -329,51 +329,60 @@ export default function Login() {
       const yesUrl = `${baseUrl}#/login?action=yes&sid=${encodeURIComponent(sid)}&email=${encodeURIComponent(normalizedEmail)}`;
       const noUrl = `${baseUrl}#/login?action=no&sid=${encodeURIComponent(sid)}&email=${encodeURIComponent(normalizedEmail)}`;
 
+      let sentViaEmailJS = false;
       if (isEmailJSConfigured()) {
-        const htmlBody = `
-          <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #e4e6eb; border-radius: 10px; background: #ffffff;">
-            <div style="margin-bottom: 18px; text-align: left;">
-              <a href="${yesUrl}" style="background-color: #28a745; color: #ffffff; padding: 12px 26px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block; margin-right: 10px; font-size: 15px;">
-                ✅ Yes
-              </a>
-              <a href="${noUrl}" style="background-color: #dc3545; color: #ffffff; padding: 12px 26px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block; font-size: 15px;">
-                ❌ No
-              </a>
+        try {
+          const htmlBody = `
+            <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #e4e6eb; border-radius: 10px; background: #ffffff;">
+              <div style="margin-bottom: 18px; text-align: left;">
+                <a href="${yesUrl}" style="background-color: #28a745; color: #ffffff; padding: 12px 26px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block; margin-right: 10px; font-size: 15px;">
+                  ✅ Yes
+                </a>
+                <a href="${noUrl}" style="background-color: #dc3545; color: #ffffff; padding: 12px 26px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block; font-size: 15px;">
+                  ❌ No
+                </a>
+              </div>
+              <h2 style="color: #1877f2; margin-top: 0;">Student Connect Verification</h2>
+              <p style="color: #333; font-size: 14px; line-height: 1.5;">
+                Did you just request to log in or create an account with <strong>${normalizedEmail}</strong>?
+              </p>
+              <p style="color: #777; font-size: 12px; margin-bottom: 0;">
+                Keep the Student Connect verification tab open while clicking Yes.
+              </p>
             </div>
-            <h2 style="color: #1877f2; margin-top: 0;">Student Connect Verification</h2>
-            <p style="color: #333; font-size: 14px; line-height: 1.5;">
-              Did you just request to log in or create an account with <strong>${normalizedEmail}</strong>?
-            </p>
-            <p style="color: #777; font-size: 12px; margin-bottom: 0;">
-              Keep the Student Connect verification tab open while clicking Yes.
-            </p>
-          </div>
-        `;
+          `;
 
-        const res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            service_id: EMAILJS_SERVICE_ID,
-            template_id: EMAILJS_TEMPLATE_ID,
-            user_id: EMAILJS_PUBLIC_KEY,
-            template_params: {
-              to_email: normalizedEmail,
-              from_name: 'Student Connect',
-              subject: 'Verify your Student Connect login',
-              yes_url: yesUrl,
-              no_url: noUrl,
-              html_message: htmlBody
-            }
-          })
-        });
+          const res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              service_id: EMAILJS_SERVICE_ID,
+              template_id: EMAILJS_TEMPLATE_ID,
+              user_id: EMAILJS_PUBLIC_KEY,
+              template_params: {
+                to_email: normalizedEmail,
+                from_name: 'Student Connect',
+                subject: 'Verify your Student Connect login',
+                yes_url: yesUrl,
+                no_url: noUrl,
+                html_message: htmlBody
+              }
+            })
+          });
 
-        if (!res.ok) {
-          const errText = await res.text();
-          throw new Error(errText || 'EmailJS send failed');
+          if (res.ok) {
+            sentViaEmailJS = true;
+          } else {
+            const errText = await res.text().catch(() => '');
+            console.warn('EmailJS limit/error, falling back to Firebase:', res.status, errText);
+          }
+        } catch (emailJsErr) {
+          console.warn('EmailJS unreachable, falling back to Firebase:', emailJsErr);
         }
-      } else {
-        // Fallback to Firebase Email Link if EmailJS keys are not yet configured
+      }
+
+      if (!sentViaEmailJS) {
+        // Automatic fallback to Firebase Email Link when EmailJS limit runs out or fails
         const continueUrl = `${baseUrl}#/login?sid=${encodeURIComponent(sid)}&email=${encodeURIComponent(normalizedEmail)}`;
         await sendSignInLinkToEmail(auth, normalizedEmail, {
           url: continueUrl,
