@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { db, auth } from '../firebase';
+import { db, getCurrentUid } from '../firebase';
 import {
   collection, doc, onSnapshot, query, where, orderBy,
   updateDoc, setDoc, getDocs, writeBatch
@@ -231,14 +231,14 @@ const getMessagePreview = (data) => {
 export default function GlobalAlerts() {
   const location = useLocation();
   const navigate = useNavigate();
-  const currentUid = auth.currentUser?.uid || null;
+  const currentUid = getCurrentUid();
 
   const [messageBubbles, setMessageBubbles] = useState([]);
   const [incomingPersonalCall, setIncomingPersonalCall] = useState(null);
   const [incomingGlobalCall, setIncomingGlobalCall] = useState(null);
   const [dismissedGlobalCalls, setDismissedGlobalCalls] = useState(() => {
     try {
-      const saved = localStorage.getItem(`dismissedGlobalCalls_${auth.currentUser?.uid || 'guest'}`);
+      const saved = localStorage.getItem(`dismissedGlobalCalls_${getCurrentUid() || 'guest'}`);
       return saved ? JSON.parse(saved) : [];
     } catch (err) { return []; }
   });

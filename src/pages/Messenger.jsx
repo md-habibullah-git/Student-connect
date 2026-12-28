@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { db, auth } from '../firebase';
+import { db, getCurrentUid } from '../firebase';
 import { collection, query, where, onSnapshot, doc, orderBy, limit, getCountFromServer, Timestamp } from 'firebase/firestore';
 import { isUserOnline } from '../presence';
 
@@ -15,7 +15,7 @@ export default function Messenger({ embedded = false, onSelectChat = null }) {
   const [globalUnreadCount, setGlobalUnreadCount] = useState(0);
   const [roomActivity, setRoomActivity] = useState({});
 
-  const currentUid = auth.currentUser?.uid;
+  const currentUid = getCurrentUid();
 
   useEffect(() => {
     const usersRef = collection(db, "users");
@@ -24,7 +24,7 @@ export default function Messenger({ embedded = false, onSelectChat = null }) {
         .map(d => ({ id: d.id, ...d.data() }))
         .filter(u => !u.blocked && u.approved !== "deleted" && u.name !== "Removed User");
 
-      const filtered = usersList.filter(user => user.uid !== auth.currentUser?.uid);
+      const filtered = usersList.filter(user => (user.uid || user.id) !== currentUid);
       setUsers(filtered);
 
       const online = {};

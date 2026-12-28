@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { db, auth } from '../firebase';
+import { db, getCurrentUid, getCurrentUser } from '../firebase';
 import {
   collection, addDoc, query, onSnapshot, doc, updateDoc,
   arrayUnion, arrayRemove, deleteDoc, getDocs, writeBatch, where, setDoc
@@ -177,9 +177,9 @@ export default function Home({ isAdmin }) {
   const [highlightedPostId, setHighlightedPostId] = useState(null);
   const hasScrolledRef = useRef(false);
 
-  const currentUid = auth.currentUser?.uid || 'guest';
-  const currentUserPhoto = auth.currentUser?.photoURL || usersCache[currentUid]?.photo || '';
-  const currentUserName = auth.currentUser?.displayName || usersCache[currentUid]?.name || 'Student';
+  const currentUid = getCurrentUid() || 'guest';
+  const currentUserPhoto = getCurrentUser()?.photoURL || usersCache[currentUid]?.photo || '';
+  const currentUserName = usersCache[currentUid]?.name || getCurrentUser()?.displayName || 'Student';
   const SEEN_POSTS_KEY = `seenPosts_${currentUid}`;
 
   const [seenPosts] = useState(() => {
@@ -483,8 +483,8 @@ export default function Home({ isAdmin }) {
 
   // Load recent messenger rooms when Share via Messenger is opened
   useEffect(() => {
-    if (!showMessengerShareList || !auth.currentUser?.uid) return;
-    const myUid = auth.currentUser.uid;
+    if (!showMessengerShareList || !getCurrentUid()) return;
+    const myUid = getCurrentUid();
     const qRooms = query(collection(db, "personal-rooms"), where("participants", "array-contains", myUid));
     getDocs(qRooms).then((snap) => {
       const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -602,15 +602,22 @@ export default function Home({ isAdmin }) {
         mediaKind = fileToUpload.kind;
       }
 
+      const activeUid = getCurrentUid();
+      if (!activeUid) {
+        alert("Please log in first.");
+        setUploading(false);
+        return;
+      }
+
       const newPostRef = await addDoc(collection(db, "posts"), {
-        text,
-        mediaUrl: finalMediaUrl,
-        mediaPublicId,
-        mediaResourceType,
-        mediaKind,
+        text: text || '',
+        mediaUrl: finalMediaUrl || '',
+        mediaPublicId: mediaPublicId || null,
+        mediaResourceType: mediaResourceType || null,
+        mediaKind: mediaKind || null,
         fileName: fileToUpload?.fileName || null,
-        userName: currentUserName,
-        userId: auth.currentUser?.uid,
+        userName: currentUserName || 'Student',
+        userId: activeUid,
         likes: [],
         loves: [],
         wows: [],
@@ -650,7 +657,7 @@ export default function Home({ isAdmin }) {
 
   // Unified reaction setter: tap Like -> toggle Like; picker -> set specific reaction cleanly
   const applyReaction = async (post, type) => {
-    const uid = auth.currentUser?.uid;
+    const uid = getCurrentUid();
     if (!uid) return;
     const postRef = doc(db, "posts", post.id);
     const hasLike = (post.likes || []).includes(uid);
@@ -700,7 +707,7 @@ export default function Home({ isAdmin }) {
       longPressTriggeredRef.current = false;
       return;
     }
-    const uid = auth.currentUser?.uid;
+    const uid = getCurrentUid();
     const hasLove = (post.loves || []).includes(uid);
     const hasWow = (post.wows || []).includes(uid);
     if (hasLove) {
@@ -739,7 +746,7 @@ export default function Home({ isAdmin }) {
         mediaKind: post.mediaKind || null,
         fileName: post.fileName || null,
         userName: currentUserName,
-        userId: auth.currentUser?.uid,
+        userId: getCurrentUid(),
         sharedFromName: post.userName || 'Student',
         sharedFromPostId: post.id,
         sharedToProfileOnly: false,
@@ -771,8 +778,8 @@ export default function Home({ isAdmin }) {
 
   // Share Option 3: Send post link via Messenger to a friend
   const handleSendPostToFriend = async (room) => {
-    if (!shareMenuPost || !auth.currentUser?.uid) return;
-    const myUid = auth.currentUser.uid;
+    if (!shareMenuPost || !getCurrentUid()) return;
+    const myUid = getCurrentUid();
     const friendUid = (room.participants || []).find(id => id !== myUid);
     if (!friendUid) return;
 
@@ -819,7 +826,7 @@ export default function Home({ isAdmin }) {
     const postRef = doc(db, "posts", postId);
     await updateDoc(postRef, {
       comments: arrayUnion({
-        commentUserId: auth.currentUser?.uid || "unknown",
+        commentUserId: getCurrentUid() || "unknown",
         userName: currentUserName,
         userNameRaw: currentUserName,
         text: commentText.trim(),
@@ -988,7 +995,7 @@ export default function Home({ isAdmin }) {
           ? postAuthor.photo
           : fallbackUserAvatar(postAuthor.name);
 
-        const myUid = auth.currentUser?.uid;
+        const myUid = getCurrentUid();
         const isLiked = (post.likes || []).includes(myUid);
         const isLoved = (post.loves || []).includes(myUid);
         const isWowed = (post.wows || []).includes(myUid);
@@ -1342,7 +1349,7 @@ export default function Home({ isAdmin }) {
                   const commentUid = comment.commentUserId || "";
                   const authorPhoto = usersCache[commentUid]?.photo || "";
                   const authorName = usersCache[commentUid]?.name || comment.userNameRaw || comment.userName || "Student";
-                  const canModify = auth.currentUser?.uid === commentUid || isAdmin;
+                  const canModify = getCurrentUid() === commentUid || isAdmin;
 
                   return (
                     <div key={index} style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
@@ -1479,7 +1486,7 @@ export default function Home({ isAdmin }) {
                 getReactionListForModal(activeReactionPost).map((item, idx) => {
                   const u = usersCache[item.uid] || { name: 'Student', photo: '' };
                   const avatar = u.photo && u.photo.trim() !== '' ? u.photo : fallbackUserAvatar(u.name);
-                  const canDeleteReaction = item.uid === auth.currentUser?.uid || isAdmin;
+                  const canDeleteReaction = item.uid === getCurrentUid() || isAdmin;
                   return (
                     <div
                       key={`${item.uid}-${item.type}-${idx}`}
@@ -1587,7 +1594,7 @@ export default function Home({ isAdmin }) {
                   </p>
                 ) : (
                   recentRooms.map(room => {
-                    const friendUid = (room.participants || []).find(id => id !== auth.currentUser?.uid);
+                    const friendUid = (room.participants || []).find(id => id !== getCurrentUid());
                     const friend = usersCache[friendUid] || { name: 'Student', photo: '' };
                     const avatar = friend.photo && friend.photo.trim() !== '' ? friend.photo : fallbackUserAvatar(friend.name);
                     return (

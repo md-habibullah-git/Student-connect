@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { db, auth } from '../firebase';
+import { db, getCurrentUid, getCurrentUser } from '../firebase';
 import { isUserOnline } from '../presence';
 import {
   collection, addDoc, onSnapshot, query, orderBy,
@@ -346,7 +346,7 @@ export default function GlobalChat() {
   }, []);
 
   const [localDeletedIds, setLocalDeletedIds] = useState(() => {
-    const saved = localStorage.getItem(`global_deleted_msgs_${auth.currentUser?.uid || 'guest'}`);
+    const saved = localStorage.getItem(`global_deleted_msgs_${getCurrentUid() || 'guest'}`);
     return saved ? JSON.parse(saved) : [];
   });
 
@@ -372,8 +372,8 @@ export default function GlobalChat() {
 
   const [remoteStreams, setRemoteStreams] = useState({});
 
-  const currentUid = auth.currentUser?.uid || "unknown_user";
-  const currentUserName = auth.currentUser?.displayName || "Campus Student";
+  const currentUid = getCurrentUid() || "unknown_user";
+  const currentUserName = getCurrentUser()?.displayName || "Campus Student";
   const globalRoomId = "campus_global_conference_room";
 
   const formatDuration = (ms) => {
@@ -534,7 +534,7 @@ export default function GlobalChat() {
           text: input,
           senderUid: currentUid,
           senderName: currentUserName,
-          senderPhoto: usersCache[currentUid]?.photo || auth.currentUser?.photoURL || "",
+          senderPhoto: usersCache[currentUid]?.photo || getCurrentUser()?.photoURL || "",
           createdAt: Date.now(),
           isEdited: false,
           isDeleted: false,
@@ -558,7 +558,7 @@ export default function GlobalChat() {
             fileName: fileData.name,
             senderUid: currentUid,
             senderName: currentUserName,
-            senderPhoto: usersCache[currentUid]?.photo || auth.currentUser?.photoURL || "",
+            senderPhoto: usersCache[currentUid]?.photo || getCurrentUser()?.photoURL || "",
             createdAt: Date.now(),
             isEdited: false,
             isDeleted: false,
@@ -766,7 +766,7 @@ export default function GlobalChat() {
         fileName: 'voice-message.webm',
         senderUid: currentUid,
         senderName: currentUserName,
-        senderPhoto: usersCache[currentUid]?.photo || auth.currentUser?.photoURL || "",
+        senderPhoto: usersCache[currentUid]?.photo || getCurrentUser()?.photoURL || "",
         createdAt: Date.now(),
         isEdited: false,
         isDeleted: false,

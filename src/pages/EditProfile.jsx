@@ -1,6 +1,6 @@
 // File Name: src/pages/EditProfile.jsx
 import React, { useState, useEffect } from 'react';
-import { db, auth } from '../firebase';
+import { db, auth, getCurrentUser } from '../firebase';
 import { doc, getDoc, setDoc } from 'firebase/firestore'; 
 import { useNavigate } from 'react-router-dom';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -32,7 +32,8 @@ export default function EditProfile() {
   });
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      const user = getCurrentUser() || fbUser;
       if (!user) {
         alert("Please log in first!");
         navigate('/login');
@@ -116,7 +117,7 @@ export default function EditProfile() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const user = auth.currentUser;
+    const user = getCurrentUser();
     if (!user) return;
 
     setUpdating(true);

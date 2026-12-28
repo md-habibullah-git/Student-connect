@@ -22,6 +22,33 @@ export const auth = getAuth(app);
 export const db = getFirestore(app);
 export const storage = getStorage(app);
 
+export function getVerifiedSession() {
+  try {
+    const raw = window.localStorage.getItem('sc_verified_session');
+    if (raw) return JSON.parse(raw);
+  } catch { /* ignore */ }
+  return null;
+}
+
+export function getCurrentUid() {
+  const session = getVerifiedSession();
+  return session?.uid || auth.currentUser?.uid || null;
+}
+
+export function getCurrentUser() {
+  const session = getVerifiedSession();
+  const fbUser = auth.currentUser;
+  if (session?.uid) {
+    return {
+      uid: session.uid,
+      email: session.email || fbUser?.email || '',
+      displayName: fbUser?.displayName || (session.email ? session.email.split('@')[0] : 'Student'),
+      photoURL: fbUser?.photoURL || ''
+    };
+  }
+  return fbUser || null;
+}
+
 // ✅ FCM Messaging — শুধু Web-এর জন্য
 let messaging = null;
 try {

@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { db, auth } from '../firebase';
+import { db, getCurrentUid, getCurrentUser } from '../firebase';
 import { isUserOnline } from '../presence';
 import { 
   collection, addDoc, query, orderBy, onSnapshot, doc, 
@@ -297,7 +297,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
   const initialMessagesLoadedRef = useRef(false);
 
   const [localDeletedIds, setLocalDeletedIds] = useState(() => {
-    const saved = localStorage.getItem(`deleted_msgs_${auth.currentUser?.uid || 'guest'}`);
+    const saved = localStorage.getItem(`deleted_msgs_${getCurrentUid() || 'guest'}`);
     return saved ? JSON.parse(saved) : [];
   });
 
@@ -306,8 +306,8 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
   const fileInputRef = useRef(null);
   const chatInputRef = useRef(null);
 
-  const currentUid = auth.currentUser?.uid || "unknown_user";
-  const currentUserName = auth.currentUser?.displayName || "Student";
+  const currentUid = getCurrentUid() || "unknown_user";
+  const currentUserName = getCurrentUser()?.displayName || "Student";
   const targetUid = receiverId || "unknown_receiver";
 
   const chatRoomId = currentUid < targetUid 
@@ -535,7 +535,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
         lastMessageText: latestPreviewText,
         lastMessageSenderId: currentUid,
         lastMessageSenderName: currentUserName,
-        lastMessageSenderPhoto: usersCache[currentUid] || auth.currentUser?.photoURL || "",
+        lastMessageSenderPhoto: usersCache[currentUid] || getCurrentUser()?.photoURL || "",
         lastMessageAt: new Date().getTime()
       }, { merge: true });
 
@@ -552,7 +552,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
           text: input,
           senderId: currentUid,
           senderName: currentUserName,
-          senderPhoto: usersCache[currentUid] || auth.currentUser?.photoURL || "",
+          senderPhoto: usersCache[currentUid] || getCurrentUser()?.photoURL || "",
           createdAt: new Date().getTime(),
           isEdited: false,
           isDeleted: false,
@@ -586,7 +586,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
             fileType: item.type,
             senderId: currentUid,
             senderName: currentUserName,
-            senderPhoto: usersCache[currentUid] || auth.currentUser?.photoURL || "",
+            senderPhoto: usersCache[currentUid] || getCurrentUser()?.photoURL || "",
             createdAt: new Date().getTime(),
             isEdited: false,
             isDeleted: false,
@@ -739,7 +739,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
         lastMessageText: '🎤 Voice message',
         lastMessageSenderId: currentUid,
         lastMessageSenderName: currentUserName,
-        lastMessageSenderPhoto: usersCache[currentUid] || auth.currentUser?.photoURL || "",
+        lastMessageSenderPhoto: usersCache[currentUid] || getCurrentUser()?.photoURL || "",
         lastMessageAt: new Date().getTime()
       }, { merge: true });
 
@@ -749,7 +749,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
         fileType: 'audio',
         senderId: currentUid,
         senderName: currentUserName,
-        senderPhoto: usersCache[currentUid] || auth.currentUser?.photoURL || "",
+        senderPhoto: usersCache[currentUid] || getCurrentUser()?.photoURL || "",
         createdAt: new Date().getTime(),
         isEdited: false,
         isDeleted: false,
@@ -1115,7 +1115,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
         callType,
         hostName: currentUserName,
         hostId: currentUid,
-        hostPhoto: usersCache[currentUid] || auth.currentUser?.photoURL || "",
+        hostPhoto: usersCache[currentUid] || getCurrentUser()?.photoURL || "",
         receiverId: targetUid,
         receiverName: receiverName,
         participants: [currentUid, targetUid],

@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useRef } from 'react'; 
 import { Link, useNavigate, useLocation } from 'react-router-dom'; 
 import { signOut } from 'firebase/auth'; 
-import { auth, db } from '../firebase'; 
+import { auth, db, getCurrentUid } from '../firebase'; 
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 
 export default function Navbar({ isAdmin, theme, toggleTheme, onLogout }) { 
@@ -16,7 +16,7 @@ export default function Navbar({ isAdmin, theme, toggleTheme, onLogout }) {
   const roomsDocsRef = useRef([]);
   const pathnameRef = useRef(location.pathname);
 
-  const currentUid = auth.currentUser?.uid;
+  const currentUid = getCurrentUid();
 
   useEffect(() => {
     pathnameRef.current = location.pathname;
