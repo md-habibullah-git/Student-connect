@@ -16,7 +16,17 @@ import {
 
 const MAX_POST_MEDIA_BYTES = 100 * 1024 * 1024; // 100MB
 const MAX_POST_DURATION_SEC = 5 * 60; // 5 minutes
-const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000; // Strictly 7 days
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+const REACTIONS = [
+  { type: 'like',  field: 'likes',  icon: '👍', label: 'Like',  color: 'var(--fb-blue)' },
+  { type: 'love',  field: 'loves',  icon: '❤️', label: 'Love',  color: '#f02849' },
+  { type: 'care',  field: 'cares',  icon: '🤗', label: 'Care',  color: '#f7b125' },
+  { type: 'haha',  field: 'hahas',  icon: '😆', label: 'Haha',  color: '#f7b125' },
+  { type: 'wow',   field: 'wows',   icon: '😮', label: 'Wow',   color: '#f7b125' },
+  { type: 'sad',   field: 'sads',   icon: '😢', label: 'Sad',   color: '#f7b125' },
+  { type: 'angry', field: 'angrys', icon: '😡', label: 'Angry', color: '#e9710f' }
+]; // Strictly 7 days
 
 const toMillis = (createdAt) => {
   if (!createdAt) return 0;
@@ -148,6 +158,7 @@ export default function Home({ isAdmin }) {
 
   // Reaction Picker (Long-press / Hover on Like)
   const [reactionPickerPostId, setReactionPickerPostId] = useState(null);
+  const [hoveredReaction, setHoveredReaction] = useState(null);
   const longPressTimerRef = useRef(null);
   const longPressTriggeredRef = useRef(false);
 
@@ -655,51 +666,38 @@ export default function Home({ isAdmin }) {
     }
   };
 
-  // Unified reaction setter: tap Like -> toggle Like; picker -> set specific reaction cleanly
+  // Unified reaction setter: tap Like -> toggle active/Like; picker -> set specific reaction cleanly
   const applyReaction = async (post, type) => {
     const uid = getCurrentUid();
     if (!uid) return;
-    const postRef = doc(db, "posts", post.id);
-    const hasLike = (post.likes || []).includes(uid);
-    const hasLove = (post.loves || []).includes(uid);
-    const hasWow = (post.wows || []).includes(uid);
+    const targetReaction = REACTIONS.find(r => r.type === type);
+    if (!targetReaction) return;
 
+    const postRef = doc(db, "posts", post.id);
+    const alreadyHasTarget = (post[targetReaction.field] || []).includes(uid);
     const updates = {};
-    if (type === 'like') {
-      if (hasLike) {
-        updates.likes = arrayRemove(uid);
-      } else {
-        updates.likes = arrayUnion(uid);
-        if (hasLove) updates.loves = arrayRemove(uid);
-        if (hasWow) updates.wows = arrayRemove(uid);
-      }
-    } else if (type === 'love') {
-      if (hasLove) {
-        updates.loves = arrayRemove(uid);
-      } else {
-        updates.loves = arrayUnion(uid);
-        if (hasLike) updates.likes = arrayRemove(uid);
-        if (hasWow) updates.wows = arrayRemove(uid);
-      }
-    } else if (type === 'wow') {
-      if (hasWow) {
-        updates.wows = arrayRemove(uid);
-      } else {
-        updates.wows = arrayUnion(uid);
-        if (hasLike) updates.likes = arrayRemove(uid);
-        if (hasLove) updates.loves = arrayRemove(uid);
-      }
+
+    if (alreadyHasTarget) {
+      updates[targetReaction.field] = arrayRemove(uid);
+    } else {
+      updates[targetReaction.field] = arrayUnion(uid);
+      REACTIONS.forEach(r => {
+        if (r.type !== type && (post[r.field] || []).includes(uid)) {
+          updates[r.field] = arrayRemove(uid);
+        }
+      });
     }
+
     setReactionPickerPostId(null);
+    setHoveredReaction(null);
     await updateDoc(postRef, updates);
   };
 
   const handleRemoveUserReaction = async (post, targetUid, type) => {
     if (!targetUid) return;
-    const postRef = doc(db, "posts", post.id);
-    if (type === 'like') await updateDoc(postRef, { likes: arrayRemove(targetUid) });
-    else if (type === 'love') await updateDoc(postRef, { loves: arrayRemove(targetUid) });
-    else if (type === 'wow') await updateDoc(postRef, { wows: arrayRemove(targetUid) });
+    const targetReaction = REACTIONS.find(r => r.type === type);
+    if (!targetReaction) return;
+    await updateDoc(doc(db, "posts", post.id), { [targetReaction.field]: arrayRemove(targetUid) });
   };
 
   const handleLikeTap = (post) => {
@@ -708,15 +706,8 @@ export default function Home({ isAdmin }) {
       return;
     }
     const uid = getCurrentUid();
-    const hasLove = (post.loves || []).includes(uid);
-    const hasWow = (post.wows || []).includes(uid);
-    if (hasLove) {
-      applyReaction(post, 'love');
-    } else if (hasWow) {
-      applyReaction(post, 'wow');
-    } else {
-      applyReaction(post, 'like');
-    }
+    const existing = REACTIONS.find(r => (post[r.field] || []).includes(uid));
+    applyReaction(post, existing ? existing.type : 'like');
   };
 
   const startLongPress = (postId) => {
@@ -912,9 +903,9 @@ export default function Home({ isAdmin }) {
   const getReactionListForModal = (post) => {
     if (!post) return [];
     const list = [];
-    (post.likes || []).forEach(uid => list.push({ uid, type: 'like', icon: '👍' }));
-    (post.loves || []).forEach(uid => list.push({ uid, type: 'love', icon: '❤️' }));
-    (post.wows || []).forEach(uid => list.push({ uid, type: 'wow', icon: '😍' }));
+    REACTIONS.forEach(r => {
+      (post[r.field] || []).forEach(uid => list.push({ uid, type: r.type, icon: r.icon }));
+    });
     if (reactionModalTab === 'all') return list;
     return list.filter(item => item.type === reactionModalTab);
   };
@@ -996,10 +987,8 @@ export default function Home({ isAdmin }) {
           : fallbackUserAvatar(postAuthor.name);
 
         const myUid = getCurrentUid();
-        const isLiked = (post.likes || []).includes(myUid);
-        const isLoved = (post.loves || []).includes(myUid);
-        const isWowed = (post.wows || []).includes(myUid);
-        const totalReactions = (post.likes?.length || 0) + (post.loves?.length || 0) + (post.wows?.length || 0);
+        const myReaction = REACTIONS.find(r => (post[r.field] || []).includes(myUid)) || null;
+        const totalReactions = REACTIONS.reduce((sum, r) => sum + (post[r.field]?.length || 0), 0);
 
         const isAudioPost = post.mediaKind === 'audio' || /\.(mp3|wav|ogg|m4a|aac)(\?|$)/i.test(post.mediaUrl || '');
         const isVideoPost = !isAudioPost && (post.mediaKind === 'video' || post.mediaResourceType === 'video' || (post.mediaUrl || '').includes('/video/') || (post.mediaUrl || '').endsWith('.mp4'));
@@ -1143,7 +1132,7 @@ export default function Home({ isAdmin }) {
                     style={{
                       position: 'absolute',
                       bottom: '100%',
-                      left: '8px',
+                      left: '4px',
                       marginBottom: '6px',
                       backgroundColor: 'var(--fb-card)',
                       border: '1px solid var(--fb-card-border)',
@@ -1151,35 +1140,38 @@ export default function Home({ isAdmin }) {
                       padding: '6px 10px',
                       display: 'flex',
                       alignItems: 'center',
-                      gap: '10px',
-                      boxShadow: '0 4px 16px rgba(0,0,0,0.22)',
+                      gap: 'clamp(4px, 1.5vw, 10px)',
+                      maxWidth: 'calc(100vw - 24px)',
+                      boxShadow: '0 4px 16px rgba(0,0,0,0.25)',
                       zIndex: 50
                     }}
                   >
-                    <button
-                      type="button"
-                      onClick={() => applyReaction(post, 'like')}
-                      title="Like"
-                      style={{ background: 'none', border: 'none', fontSize: '22px', cursor: 'pointer', padding: '2px', transform: isLiked ? 'scale(1.2)' : 'scale(1)' }}
-                    >
-                      👍
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => applyReaction(post, 'love')}
-                      title="Love"
-                      style={{ background: 'none', border: 'none', fontSize: '22px', cursor: 'pointer', padding: '2px', transform: isLoved ? 'scale(1.2)' : 'scale(1)' }}
-                    >
-                      ❤️
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => applyReaction(post, 'wow')}
-                      title="Wow"
-                      style={{ background: 'none', border: 'none', fontSize: '22px', cursor: 'pointer', padding: '2px', transform: isWowed ? 'scale(1.2)' : 'scale(1)' }}
-                    >
-                      😍
-                    </button>
+                    {REACTIONS.map(r => {
+                      const isActive = myReaction?.type === r.type;
+                      const isHovered = hoveredReaction === r.type;
+                      return (
+                        <button
+                          key={r.type}
+                          type="button"
+                          onClick={() => applyReaction(post, r.type)}
+                          onMouseEnter={() => setHoveredReaction(r.type)}
+                          onMouseLeave={() => setHoveredReaction(null)}
+                          title={r.label}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            fontSize: 'clamp(20px, 5vw, 24px)',
+                            lineHeight: 1,
+                            cursor: 'pointer',
+                            padding: '2px',
+                            transition: 'transform 0.15s ease',
+                            transform: isHovered ? 'scale(1.32) translateY(-4px)' : isActive ? 'scale(1.18)' : 'scale(1)'
+                          }}
+                        >
+                          {r.icon}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
 
@@ -1193,12 +1185,12 @@ export default function Home({ isAdmin }) {
                   style={{
                     width: '100%', background: 'none', border: 'none', padding: '8px 0', cursor: 'pointer',
                     fontWeight: '600', fontSize: '13px',
-                    color: isLoved ? '#f02849' : isWowed ? '#f7b125' : isLiked ? 'var(--fb-blue)' : 'var(--fb-text-secondary)',
+                    color: myReaction ? myReaction.color : 'var(--fb-text-secondary)',
                     display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px', userSelect: 'none'
                   }}
                 >
-                  <span>{isLoved ? '❤️' : isWowed ? '😍' : '👍'}</span>
-                  <span>{isLoved ? 'Love' : isWowed ? 'Wow' : 'Like'}</span>
+                  <span>{myReaction ? myReaction.icon : '👍'}</span>
+                  <span>{myReaction ? myReaction.label : 'Like'}</span>
                 </button>
               </div>
 
@@ -1244,9 +1236,9 @@ export default function Home({ isAdmin }) {
                   display: 'flex', alignItems: 'center', gap: '3px', flexShrink: 0, marginRight: '4px'
                 }}
               >
-                {(post.likes?.length || 0) > 0 && <span>👍</span>}
-                {(post.loves?.length || 0) > 0 && <span>❤️</span>}
-                {(post.wows?.length || 0) > 0 && <span>😍</span>}
+                {REACTIONS.filter(r => (post[r.field]?.length || 0) > 0).map(r => (
+                  <span key={r.type}>{r.icon}</span>
+                ))}
                 {totalReactions === 0 && <span style={{ opacity: 0.6 }}>👍</span>}
                 <span>{totalReactions}</span>
               </button>
@@ -1445,20 +1437,24 @@ export default function Home({ isAdmin }) {
               display: 'flex', alignItems: 'center', justifyContent: 'space-between',
               padding: '8px 12px', borderBottom: '1px solid var(--fb-divider)', gap: '4px'
             }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: 1 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flex: 1, overflowX: 'auto', scrollbarWidth: 'none' }}>
                 {[
-                  { key: 'all', label: `All (${(activeReactionPost.likes?.length || 0) + (activeReactionPost.loves?.length || 0) + (activeReactionPost.wows?.length || 0)})` },
-                  { key: 'like', label: `👍 ${activeReactionPost.likes?.length || 0}` },
-                  { key: 'love', label: `❤️ ${activeReactionPost.loves?.length || 0}` },
-                  { key: 'wow', label: `😍 ${activeReactionPost.wows?.length || 0}` },
+                  {
+                    key: 'all',
+                    label: `All (${REACTIONS.reduce((sum, r) => sum + (activeReactionPost[r.field]?.length || 0), 0)})`
+                  },
+                  ...REACTIONS.map(r => ({
+                    key: r.type,
+                    label: `${r.icon} ${activeReactionPost[r.field]?.length || 0}`
+                  }))
                 ].map(tab => (
                   <button
                     key={tab.key}
                     type="button"
                     onClick={() => setReactionModalTab(tab.key)}
                     style={{
-                      background: 'none', border: 'none', padding: '6px 8px', cursor: 'pointer',
-                      fontSize: '13px', fontWeight: '700',
+                      background: 'none', border: 'none', padding: '6px 7px', cursor: 'pointer',
+                      fontSize: '12px', fontWeight: '700', whiteSpace: 'nowrap', flexShrink: 0,
                       color: reactionModalTab === tab.key ? 'var(--fb-blue)' : 'var(--fb-text-secondary)',
                       borderBottom: reactionModalTab === tab.key ? '2px solid var(--fb-blue)' : '2px solid transparent'
                     }}
