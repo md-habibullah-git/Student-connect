@@ -5,7 +5,7 @@ import { signOut } from 'firebase/auth';
 import { auth, db } from '../firebase'; 
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
 
-export default function Navbar({ isAdmin, theme, toggleTheme }) { 
+export default function Navbar({ isAdmin, theme, toggleTheme, onLogout }) { 
   const [isSearchOpen, setIsSearchOpen] = useState(false); 
   const [searchId, setSearchId] = useState(''); 
   const navigate = useNavigate(); 
@@ -415,10 +415,14 @@ export default function Navbar({ isAdmin, theme, toggleTheme }) {
                 <button
                   onClick={async () => {
                     try {
-                      window.localStorage.removeItem('sc_verified_session');
-                      window.sessionStorage.removeItem('sc_is_confirm_tab');
-                      await signOut(auth);
-                      navigate('/login');
+                      if (onLogout) {
+                        await onLogout();
+                      } else {
+                        window.localStorage.removeItem('sc_verified_session');
+                        window.sessionStorage.removeItem('sc_is_confirm_tab');
+                        await signOut(auth).catch(() => {});
+                      }
+                      navigate('/login', { replace: true });
                     } catch (err) {
                       console.error("Logout Error:", err);
                     }

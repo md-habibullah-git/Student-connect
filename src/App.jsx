@@ -150,6 +150,19 @@ export default function App() {
     setTheme(prev => (prev === 'light' ? 'dark' : 'light'));
   };
 
+  const handleLogout = async () => {
+    try {
+      window.localStorage.removeItem('sc_verified_session');
+      window.sessionStorage.removeItem('sc_is_confirm_tab');
+    } catch { /* ignore */ }
+    setUser(null);
+    setIsAdmin(false);
+    setIsApproved(false);
+    setIsBlocked(false);
+    await signOut(auth).catch(() => {});
+    window.location.hash = '#/login';
+  };
+
   // Safeguard loading state layout
   if (loading) {
     return (
@@ -199,12 +212,13 @@ export default function App() {
         isApproved={isApproved}
         theme={theme}
         toggleTheme={toggleTheme}
+        onLogout={handleLogout}
       />
     </Router>
   );
 }
 
-function AppShell({ user, isAuthUser, isAdmin, isApproved, theme, toggleTheme }) {
+function AppShell({ user, isAuthUser, isAdmin, isApproved, theme, toggleTheme, onLogout }) {
   const location = useLocation();
   const [rightChat, setRightChat] = useState(null);
   const isMessengerRoute = location.pathname === '/messenger' || location.pathname.startsWith('/chat/');
@@ -219,14 +233,14 @@ function AppShell({ user, isAuthUser, isAdmin, isApproved, theme, toggleTheme })
     <div className="app-container" style={{ background: 'var(--fb-bg)' }}>
 
       {/* Render global responsive navbar component */}
-      {user && isAuthUser && <Navbar isAdmin={isAdmin} theme={theme} toggleTheme={toggleTheme} />}
+      {user && isAuthUser && <Navbar isAdmin={isAdmin} theme={theme} toggleTheme={toggleTheme} onLogout={onLogout} />}
 
       {/* Global Alerts & Calling banner */}
       {user && isAuthUser && <GlobalAlerts />}
 
       <div className={user && isAuthUser ? `main-content desktop-layout-grid ${isMessengerRoute ? 'messenger-expanded' : ''}` : 'main-content'}>
         {user && isAuthUser && (
-          <DesktopSidebar isAdmin={isAdmin} theme={theme} toggleTheme={toggleTheme} />
+          <DesktopSidebar isAdmin={isAdmin} theme={theme} toggleTheme={toggleTheme} onLogout={onLogout} />
         )}
 
         <div className="desktop-center-col">

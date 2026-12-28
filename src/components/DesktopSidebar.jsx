@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { signOut } from 'firebase/auth';
 import { auth } from '../firebase';
 
-export default function DesktopSidebar({ isAdmin, theme, toggleTheme }) {
+export default function DesktopSidebar({ isAdmin, theme, toggleTheme, onLogout }) {
   const navigate = useNavigate();
   const [showSettingsSub, setShowSettingsSub] = useState(true);
 
@@ -121,10 +121,14 @@ export default function DesktopSidebar({ isAdmin, theme, toggleTheme }) {
           style={{ ...itemStyle, color: '#fa383e' }}
           onClick={async () => {
             try {
-              window.localStorage.removeItem('sc_verified_session');
-              window.sessionStorage.removeItem('sc_is_confirm_tab');
-              await signOut(auth);
-              navigate('/login');
+              if (onLogout) {
+                await onLogout();
+              } else {
+                window.localStorage.removeItem('sc_verified_session');
+                window.sessionStorage.removeItem('sc_is_confirm_tab');
+                await signOut(auth).catch(() => {});
+              }
+              navigate('/login', { replace: true });
             } catch (err) {
               console.error("Logout Error:", err);
             }
