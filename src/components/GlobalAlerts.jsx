@@ -85,7 +85,7 @@ const playMessengerIncomingChime = (ctx) => {
       osc.frequency.setValueAtTime(freq, now + delay);
 
       gain.gain.setValueAtTime(0.001, now + delay);
-      gain.gain.linearRampToValueAtTime(0.4, now + delay + 0.015);
+      gain.gain.linearRampToValueAtTime(0.95, now + delay + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
 
       osc.connect(gain);
@@ -141,7 +141,7 @@ const playMessengerOutgoingPulse = (ctx) => {
       osc.frequency.setValueAtTime(freq, now + delay);
 
       gain.gain.setValueAtTime(0.0001, now + delay);
-      gain.gain.linearRampToValueAtTime(0.18, now + delay + 0.02);
+      gain.gain.linearRampToValueAtTime(0.95, now + delay + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
 
       osc.connect(gain);
