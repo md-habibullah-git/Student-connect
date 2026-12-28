@@ -293,6 +293,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
   const callStartTimeRef = useRef(null);
   const callHistorySavedRef = useRef(false);
   const callAnsweredTimeRef = useRef(null);
+  const processedUpgradeTsRef = useRef(0);
 
   const initialMessagesLoadedRef = useRef(false);
 
@@ -959,12 +960,34 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
   const toggleSpeaker = async () => {
     const next = !isSpeakerOn;
     setIsSpeakerOn(next);
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.volume = next ? 1.0 : 0.7;
-    }
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.volume = next ? 1.0 : 0.7;
-    }
+
+    // Try native WebView / Capacitor bridge if present
+    try {
+      if (window.AndroidAudio?.setSpeakerphoneOn) {
+        window.AndroidAudio.setSpeakerphoneOn(next);
+      }
+    } catch { /* ignore */ }
+
+    const applyAudioOutput = async (el) => {
+      if (!el) return;
+      el.volume = next ? 1.0 : 0.45;
+      if (typeof el.setSinkId === 'function' && navigator.mediaDevices?.enumerateDevices) {
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const outputs = devices.filter(d => d.kind === 'audiooutput');
+          if (outputs.length > 0) {
+            const preferred = next
+              ? outputs.find(d => /speaker/i.test(d.label)) || outputs.find(d => d.deviceId === 'default') || outputs[0]
+              : outputs.find(d => /earpiece|handset|receiver|communications/i.test(d.label)) || outputs.find(d => d.deviceId === 'default') || outputs[0];
+            if (preferred?.deviceId) {
+              await el.setSinkId(preferred.deviceId).catch(() => {});
+            }
+          }
+        } catch { /* ignore setSinkId errors */ }
+      }
+    };
+
+    await applyAudioOutput(remoteAudioRef.current);
   };
 
   const formatCallDuration = (secs) => {
@@ -984,14 +1007,72 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
     }
   };
 
-  const toggleVideo = () => {
-    if (localStreamRef.current) {
-      const videoTracks = localStreamRef.current.getVideoTracks();
-      if (videoTracks.length > 0) {
-        const nextEnabled = !videoTracks[0].enabled;
-        videoTracks.forEach(t => { t.enabled = nextEnabled; });
-        setIsVideoOff(!nextEnabled);
+  const toggleVideo = async () => {
+    if (!localStreamRef.current) return;
+    const videoTracks = localStreamRef.current.getVideoTracks();
+    if (videoTracks.length > 0) {
+      const nextEnabled = !videoTracks[0].enabled;
+      videoTracks.forEach(t => { t.enabled = nextEnabled; });
+      setIsVideoOff(!nextEnabled);
+    } else if (activeCallType === 'video') {
+      // Remote upgraded call to video; acquire local camera on demand
+      await switchToVideoCall();
+    }
+  };
+
+  const switchToVideoCall = async () => {
+    try {
+      const pc = peerConnectionRef.current;
+      const stream = localStreamRef.current;
+      if (!pc || !stream) return;
+
+      const camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+      const newVideoTrack = camStream.getVideoTracks()[0];
+      if (!newVideoTrack) return;
+
+      const oldTrack = stream.getVideoTracks()[0];
+      if (oldTrack) {
+        oldTrack.stop();
+        stream.removeTrack(oldTrack);
       }
+      stream.addTrack(newVideoTrack);
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = stream;
+        localVideoRef.current.play().catch(() => {});
+      }
+
+      const existingSender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+      if (existingSender) {
+        await existingSender.replaceTrack(newVideoTrack);
+      } else {
+        pc.addTrack(newVideoTrack, stream);
+      }
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      const ts = Date.now();
+      processedUpgradeTsRef.current = ts;
+
+      const callRef = doc(db, "personal-connections", chatRoomId);
+      await setDoc(callRef, {
+        callType: 'video',
+        upgradeOffer: { type: offer.type, sdp: offer.sdp, by: currentUid, ts }
+      }, { merge: true });
+
+      setActiveCallType('video');
+      setIsVideoOff(false);
+      setIsFrontCamera(true);
+      setActiveCallSession({
+        type: 'personal', chatRoomId, otherUid: targetUid, otherName: receiverName,
+        otherPhoto: usersCache[targetUid] || '', callType: 'video',
+        peerConnection: pc, localStream: stream, remoteStream: remoteStreamRef.current,
+      });
+    } catch (err) {
+      console.error("Switch to video call failed:", err);
+      alert("📹 Could not access camera to switch to video call.");
     }
   };
 
@@ -999,34 +1080,64 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
     try {
       if (!localStreamRef.current || activeCallType !== 'video') return;
       const targetFacing = isFrontCamera ? 'environment' : 'user';
-      let newStream;
+      const oldTrack = localStreamRef.current.getVideoTracks()[0];
+      const oldDeviceId = oldTrack?.getSettings?.()?.deviceId;
+
+      // Stop old track FIRST so mobile cameras release hardware lock before re-opening
+      if (oldTrack) {
+        oldTrack.stop();
+        localStreamRef.current.removeTrack(oldTrack);
+      }
+
+      let newStream = null;
       try {
         newStream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: { exact: targetFacing } },
           audio: false
         });
       } catch {
-        newStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: targetFacing },
-          audio: false
-        });
-      }
-      const newVideoTrack = newStream.getVideoTracks()[0];
-      if (newVideoTrack) {
-        const oldTrack = localStreamRef.current.getVideoTracks()[0];
-        if (oldTrack) {
-          oldTrack.stop();
-          localStreamRef.current.removeTrack(oldTrack);
+        try {
+          newStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: targetFacing },
+            audio: false
+          });
+        } catch {
+          newStream = null;
         }
+      }
+
+      // Fallback: cycle through enumerated videoinput devices if facingMode didn't switch
+      const currentTrack = newStream?.getVideoTracks()?.[0];
+      if (!currentTrack || (oldDeviceId && currentTrack.getSettings?.()?.deviceId === oldDeviceId)) {
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const videoDevices = devices.filter(d => d.kind === 'videoinput');
+          if (videoDevices.length > 1) {
+            const currentIdx = videoDevices.findIndex(d => d.deviceId === oldDeviceId);
+            const nextDevice = videoDevices[(currentIdx + 1) % videoDevices.length];
+            if (currentTrack) currentTrack.stop();
+            newStream = await navigator.mediaDevices.getUserMedia({
+              video: { deviceId: { exact: nextDevice.deviceId } },
+              audio: false
+            });
+          }
+        } catch { /* ignore */ }
+      }
+
+      const newVideoTrack = newStream?.getVideoTracks()?.[0];
+      if (newVideoTrack) {
         localStreamRef.current.addTrack(newVideoTrack);
         if (localVideoRef.current) {
           localVideoRef.current.srcObject = localStreamRef.current;
+          localVideoRef.current.play().catch(() => {});
         }
         if (peerConnectionRef.current) {
           const senders = peerConnectionRef.current.getSenders();
           const videoSender = senders.find(s => s.track && s.track.kind === 'video');
           if (videoSender) {
             await videoSender.replaceTrack(newVideoTrack);
+          } else {
+            peerConnectionRef.current.addTrack(newVideoTrack, localStreamRef.current);
           }
         }
         setIsFrontCamera(!isFrontCamera);
@@ -1066,15 +1177,21 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
 
   useEffect(() => {
     if (inCall) {
-      if (localVideoRef.current && localStreamRef.current) localVideoRef.current.srcObject = localStreamRef.current;
-      if (remoteVideoRef.current && remoteStreamRef.current) remoteVideoRef.current.srcObject = remoteStreamRef.current;
+      if (localVideoRef.current && localStreamRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+        localVideoRef.current.play().catch(() => {});
+      }
+      if (remoteVideoRef.current && remoteStreamRef.current) {
+        remoteVideoRef.current.srcObject = remoteStreamRef.current;
+        remoteVideoRef.current.play().catch(() => {});
+      }
       if (remoteAudioRef.current && remoteStreamRef.current) {
         remoteAudioRef.current.srcObject = remoteStreamRef.current;
-        remoteAudioRef.current.volume = 0.85;
+        remoteAudioRef.current.volume = isSpeakerOn ? 1.0 : 0.45;
         remoteAudioRef.current.play().catch(() => {});
       }
     }
-  }, [inCall]);
+  }, [inCall, activeCallType]);
 
   const initiateCall = async (callType = 'video') => {
     try {
@@ -1095,7 +1212,20 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
 
       remoteStreamRef.current = new MediaStream();
       pc.addEventListener('track', (event) => {
-        event.streams[0].getTracks().forEach(track => remoteStreamRef.current.addTrack(track));
+        const tracks = event.streams?.[0]?.getTracks() || [event.track];
+        tracks.forEach(track => {
+          if (!remoteStreamRef.current.getTracks().some(t => t.id === track.id)) {
+            remoteStreamRef.current.addTrack(track);
+          }
+        });
+        if (remoteVideoRef.current) {
+          remoteVideoRef.current.srcObject = remoteStreamRef.current;
+          remoteVideoRef.current.play().catch(() => {});
+        }
+        if (remoteAudioRef.current) {
+          remoteAudioRef.current.srcObject = remoteStreamRef.current;
+          remoteAudioRef.current.play().catch(() => {});
+        }
       });
 
       const callRef = doc(db, "personal-connections", chatRoomId);
@@ -1155,6 +1285,17 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
             callAnsweredTimeRef.current = new Date().getTime();
           }
           setIsCallConnected(true);
+        }
+        if (data.callType === 'video' && data.upgradeOffer && data.upgradeOffer.by !== currentUid && data.upgradeOffer.ts > processedUpgradeTsRef.current && pc.signalingState !== 'closed') {
+          processedUpgradeTsRef.current = data.upgradeOffer.ts;
+          setActiveCallType('video');
+          await pc.setRemoteDescription(new RTCSessionDescription(data.upgradeOffer));
+          const ans = await pc.createAnswer();
+          await pc.setLocalDescription(ans);
+          await setDoc(callRef, { upgradeAnswer: { type: ans.type, sdp: ans.sdp, ts: data.upgradeOffer.ts } }, { merge: true });
+        }
+        if (data.upgradeAnswer && data.upgradeAnswer.ts === processedUpgradeTsRef.current && pc.signalingState === 'have-local-offer') {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.upgradeAnswer));
         }
         if (data.status === 'ended') {
           cleanupCallLocally();
@@ -1223,7 +1364,20 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
 
       remoteStreamRef.current = new MediaStream();
       pc.addEventListener('track', (event) => {
-        event.streams[0].getTracks().forEach(track => remoteStreamRef.current.addTrack(track));
+        const tracks = event.streams?.[0]?.getTracks() || [event.track];
+        tracks.forEach(track => {
+          if (!remoteStreamRef.current.getTracks().some(t => t.id === track.id)) {
+            remoteStreamRef.current.addTrack(track);
+          }
+        });
+        if (remoteVideoRef.current) {
+          remoteVideoRef.current.srcObject = remoteStreamRef.current;
+          remoteVideoRef.current.play().catch(() => {});
+        }
+        if (remoteAudioRef.current) {
+          remoteAudioRef.current.srcObject = remoteStreamRef.current;
+          remoteAudioRef.current.play().catch(() => {});
+        }
       });
 
       const calleeCandidatesRef = collection(callRef, "calleeCandidates");
@@ -1252,19 +1406,32 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
         });
       });
 
-      unsubscribeCallSignalRef.current = onSnapshot(callRef, (snap) => {
+      unsubscribeCallSignalRef.current = onSnapshot(callRef, async (snap) => {
         if (!snap.exists()) {
           cleanupCallLocally();
           setInCall(false);
           setActiveCallType('video');
           return;
         }
-        if (snap.data()?.status === 'ended') {
+        const data = snap.data();
+        if (data?.status === 'ended') {
           const endedAt = new Date().getTime();
           saveCallHistory(callType, startedAt, endedAt, false);
           cleanupCallLocally();
           setInCall(false);
           setActiveCallType('video');
+          return;
+        }
+        if (data?.callType === 'video' && data?.upgradeOffer && data.upgradeOffer.by !== currentUid && data.upgradeOffer.ts > processedUpgradeTsRef.current && pc.signalingState !== 'closed') {
+          processedUpgradeTsRef.current = data.upgradeOffer.ts;
+          setActiveCallType('video');
+          await pc.setRemoteDescription(new RTCSessionDescription(data.upgradeOffer));
+          const ans = await pc.createAnswer();
+          await pc.setLocalDescription(ans);
+          await setDoc(callRef, { upgradeAnswer: { type: ans.type, sdp: ans.sdp, ts: data.upgradeOffer.ts } }, { merge: true });
+        }
+        if (data?.upgradeAnswer && data.upgradeAnswer.ts === processedUpgradeTsRef.current && pc.signalingState === 'have-local-offer') {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.upgradeAnswer));
         }
       });
 
@@ -1522,6 +1689,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
             ref={remoteVideoRef} 
             autoPlay 
             playsInline 
+            muted
             style={{ 
               width: '100%', 
               height: '100%', 
@@ -1617,8 +1785,8 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
               <span style={{ fontSize: '18px' }}>{isMicMuted ? '🔇' : '🎙️'}</span>
             </button>
 
-            {/* Video Camera Toggle Button */}
-            {activeCallType === 'video' && (
+            {/* Video Camera Toggle Button (or Switch to Video Call during Audio Call) */}
+            {activeCallType === 'video' ? (
               <button
                 onClick={toggleVideo}
                 title={isVideoOff ? "Turn Camera On" : "Turn Camera Off"}
@@ -1630,6 +1798,19 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
                 }}
               >
                 <span style={{ fontSize: '18px' }}>{isVideoOff ? '🚫' : '📹'}</span>
+              </button>
+            ) : (
+              <button
+                onClick={switchToVideoCall}
+                title="Switch to Video Call"
+                style={{
+                  background: 'rgba(255,255,255,0.18)',
+                  color: '#fff', border: 'none', width: '46px', height: '46px', borderRadius: '50%',
+                  cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <span style={{ fontSize: '18px' }}>📹</span>
               </button>
             )}
 
@@ -1652,7 +1833,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
             {/* Loudspeaker Toggle Button */}
             <button
               onClick={toggleSpeaker}
-              title={isSpeakerOn ? "Speaker On" : "Speaker Off"}
+              title={isSpeakerOn ? "Loudspeaker On (Tap for Earpiece)" : "Earpiece / Default (Tap for Loudspeaker)"}
               style={{
                 background: isSpeakerOn ? '#1877f2' : 'rgba(255,255,255,0.18)',
                 color: '#fff', border: 'none', width: '46px', height: '46px', borderRadius: '50%',

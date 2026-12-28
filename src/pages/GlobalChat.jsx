@@ -965,28 +965,54 @@ export default function GlobalChat() {
       const stream = sessionRef.current?.localStream;
       if (!stream || activeCallType !== 'video') return;
       const targetFacing = isFrontCamera ? 'environment' : 'user';
-      let newStream;
+      const oldTrack = stream.getVideoTracks()[0];
+      const oldDeviceId = oldTrack?.getSettings?.()?.deviceId;
+
+      if (oldTrack) {
+        oldTrack.stop();
+        stream.removeTrack(oldTrack);
+      }
+
+      let newStream = null;
       try {
         newStream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: { exact: targetFacing } },
           audio: false
         });
       } catch {
-        newStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: targetFacing },
-          audio: false
-        });
-      }
-      const newVideoTrack = newStream.getVideoTracks()[0];
-      if (newVideoTrack) {
-        const oldTrack = stream.getVideoTracks()[0];
-        if (oldTrack) {
-          oldTrack.stop();
-          stream.removeTrack(oldTrack);
+        try {
+          newStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: targetFacing },
+            audio: false
+          });
+        } catch {
+          newStream = null;
         }
+      }
+
+      const currentTrack = newStream?.getVideoTracks()?.[0];
+      if (!currentTrack || (oldDeviceId && currentTrack.getSettings?.()?.deviceId === oldDeviceId)) {
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const videoDevices = devices.filter(d => d.kind === 'videoinput');
+          if (videoDevices.length > 1) {
+            const currentIdx = videoDevices.findIndex(d => d.deviceId === oldDeviceId);
+            const nextDevice = videoDevices[(currentIdx + 1) % videoDevices.length];
+            if (currentTrack) currentTrack.stop();
+            newStream = await navigator.mediaDevices.getUserMedia({
+              video: { deviceId: { exact: nextDevice.deviceId } },
+              audio: false
+            });
+          }
+        } catch { /* ignore */ }
+      }
+
+      const newVideoTrack = newStream?.getVideoTracks()?.[0];
+      if (newVideoTrack) {
         stream.addTrack(newVideoTrack);
         if (localVideoRef.current) {
           localVideoRef.current.srcObject = stream;
+          localVideoRef.current.play().catch(() => {});
         }
         const pcs = sessionRef.current?.peerConnections || {};
         for (const pc of Object.values(pcs)) {
