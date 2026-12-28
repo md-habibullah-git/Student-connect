@@ -79,9 +79,9 @@ const playMessengerIncomingChime = (ctx) => {
   let compressor;
   try {
     compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.setValueAtTime(-12, now);
+    compressor.threshold.setValueAtTime(-10, now);
     compressor.knee.setValueAtTime(18, now);
-    compressor.ratio.setValueAtTime(8, now);
+    compressor.ratio.setValueAtTime(12, now);
     compressor.attack.setValueAtTime(0.003, now);
     compressor.release.setValueAtTime(0.15, now);
     compressor.connect(ctx.destination);
@@ -105,7 +105,7 @@ const playMessengerIncomingChime = (ctx) => {
       harmGain.gain.setValueAtTime(0.28, now + delay);
 
       gain.gain.setValueAtTime(0.001, now + delay);
-      gain.gain.linearRampToValueAtTime(2.2, now + delay + 0.015);
+      gain.gain.linearRampToValueAtTime(3.5, now + delay + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
 
       oscMain.connect(gain);

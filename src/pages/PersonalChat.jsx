@@ -964,6 +964,52 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
     return () => clearInterval(timer);
   }, [inCall, isCallConnected]);
 
+  const applyAudioOutputRoute = async (isLoudspeaker) => {
+    // 1. Native App Bridge (APK / WebView / Capacitor / Cordova)
+    try {
+      window.AndroidAudio?.setSpeakerphoneOn?.(isLoudspeaker);
+      window.AudioToggle?.setAudioMode?.(isLoudspeaker ? 'speaker' : 'earpiece');
+      window.dispatchEvent(new CustomEvent('sc-speaker-toggle', { detail: { speaker: isLoudspeaker } }));
+    } catch { /* ignore */ }
+
+    // 2. Browser Fallback (Mobile & Desktop Chrome/Safari)
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.muted = false;
+      remoteAudioRef.current.volume = isLoudspeaker ? 1.0 : 0.45;
+      if (typeof remoteAudioRef.current.setSinkId === 'function' && navigator.mediaDevices?.enumerateDevices) {
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const outputs = devices.filter(d => d.kind === 'audiooutput');
+          if (outputs.length > 0) {
+            const preferred = isLoudspeaker
+              ? outputs.find(d => /speaker/i.test(d.label)) || outputs.find(d => d.deviceId === 'default') || outputs[0]
+              : outputs.find(d => /communications|earpiece|handset|receiver/i.test(d.label)) || outputs.find(d => d.deviceId === 'default') || outputs[0];
+            if (preferred?.deviceId) {
+              await remoteAudioRef.current.setSinkId(preferred.deviceId).catch(() => {});
+            }
+          }
+        } catch { /* ignore setSinkId errors */ }
+      }
+    }
+
+    if ('mediaSession' in navigator) {
+      try {
+        if (isLoudspeaker) {
+          if (typeof window.MediaMetadata === 'function') {
+            navigator.mediaSession.metadata = new window.MediaMetadata({
+              title: 'Active Call',
+              artist: 'StudentConnect'
+            });
+          }
+          navigator.mediaSession.playbackState = 'playing';
+        } else {
+          navigator.mediaSession.metadata = null;
+          navigator.mediaSession.playbackState = 'none';
+        }
+      } catch { /* ignore */ }
+    }
+  };
+
   const setupRemoteAudioPipeline = (stream) => {
     if (!stream || stream.getAudioTracks().length === 0) return;
     if (remoteAudioCtxRef.current) {
@@ -972,58 +1018,25 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
     }
     remoteGainNodeRef.current = null;
 
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.muted = true;
+    }
     if (remoteAudioRef.current) {
       if (remoteAudioRef.current.srcObject !== stream) {
         remoteAudioRef.current.srcObject = stream;
       }
       remoteAudioRef.current.muted = false;
-      remoteAudioRef.current.volume = isSpeakerOnRef.current ? 1.0 : 0.65;
       remoteAudioRef.current.play().catch(() => {});
     }
 
-    if ('mediaSession' in navigator) {
-      try {
-        if (typeof window.MediaMetadata === 'function') {
-          navigator.mediaSession.metadata = new window.MediaMetadata({
-            title: 'Active Call',
-            artist: 'StudentConnect'
-          });
-        }
-        navigator.mediaSession.playbackState = 'playing';
-      } catch { /* ignore */ }
-    }
+    applyAudioOutputRoute(isSpeakerOnRef.current);
   };
 
   const toggleSpeaker = async () => {
     const next = !isSpeakerOn;
     isSpeakerOnRef.current = next;
     setIsSpeakerOn(next);
-
-    // Try native WebView / Capacitor bridge if present
-    try {
-      if (window.AndroidAudio?.setSpeakerphoneOn) {
-        window.AndroidAudio.setSpeakerphoneOn(next);
-      }
-    } catch { /* ignore */ }
-
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.muted = false;
-      remoteAudioRef.current.volume = next ? 1.0 : 0.65;
-      if (typeof remoteAudioRef.current.setSinkId === 'function' && navigator.mediaDevices?.enumerateDevices) {
-        try {
-          const devices = await navigator.mediaDevices.enumerateDevices();
-          const outputs = devices.filter(d => d.kind === 'audiooutput');
-          if (outputs.length > 0) {
-            const preferred = next
-              ? outputs.find(d => /speaker/i.test(d.label)) || outputs.find(d => d.deviceId === 'default') || outputs[0]
-              : outputs.find(d => /earpiece|handset|receiver|communications/i.test(d.label)) || outputs.find(d => d.deviceId === 'default') || outputs[0];
-            if (preferred?.deviceId) {
-              await remoteAudioRef.current.setSinkId(preferred.deviceId).catch(() => {});
-            }
-          }
-        } catch { /* ignore setSinkId errors */ }
-      }
-    }
+    await applyAudioOutputRoute(next);
   };
 
   const formatCallDuration = (secs) => {
