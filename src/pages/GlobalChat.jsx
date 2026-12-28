@@ -110,28 +110,103 @@ const createBoostedAudioFromElement = (audioElement, boostLevel = 10) => {
   }
 };
 
-function RemoteVideoTile({ stream, label }) {
+const setupGlobalTileAudio = ({ stream, audioEl, audioCtxRef, gainNodeRef, isLoudspeaker }) => {
+  if (!stream || !audioEl) return;
+  if (audioCtxRef.current) {
+    audioCtxRef.current.close().catch(() => {});
+    audioCtxRef.current = null;
+  }
+  gainNodeRef.current = null;
+  audioEl.pause();
+  audioEl.srcObject = null;
+
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx && typeof AudioCtx.prototype.createMediaStreamDestination === 'function' && stream.getAudioTracks().length > 0) {
+      const ctx = new AudioCtx();
+      audioCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const gainNode = ctx.createGain();
+      gainNode.gain.value = isLoudspeaker ? 25.0 : 1.5;
+      gainNodeRef.current = gainNode;
+
+      const clarityFilter = ctx.createBiquadFilter();
+      clarityFilter.type = 'peaking';
+      clarityFilter.frequency.setValueAtTime(1800, ctx.currentTime);
+      clarityFilter.Q.setValueAtTime(1.0, ctx.currentTime);
+      clarityFilter.gain.setValueAtTime(4, ctx.currentTime);
+
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.setValueAtTime(-12, ctx.currentTime);
+      compressor.knee.setValueAtTime(18, ctx.currentTime);
+      compressor.ratio.setValueAtTime(12, ctx.currentTime);
+      compressor.attack.setValueAtTime(0.003, ctx.currentTime);
+      compressor.release.setValueAtTime(0.15, ctx.currentTime);
+
+      const mediaDest = ctx.createMediaStreamDestination();
+      source.connect(gainNode);
+      gainNode.connect(clarityFilter);
+      clarityFilter.connect(compressor);
+      compressor.connect(mediaDest);
+
+      audioEl.srcObject = mediaDest.stream;
+      audioEl.muted = false;
+      audioEl.volume = 1.0;
+      audioEl.play().catch(() => {});
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    } else {
+      audioEl.srcObject = stream;
+      audioEl.muted = false;
+      audioEl.volume = 1.0;
+      audioEl.play().catch(() => {});
+    }
+  } catch {
+    audioEl.srcObject = stream;
+    audioEl.muted = false;
+    audioEl.volume = 1.0;
+    audioEl.play().catch(() => {});
+  }
+
+  if ('mediaSession' in navigator) {
+    try {
+      if (typeof window.MediaMetadata === 'function') {
+        navigator.mediaSession.metadata = new window.MediaMetadata({ title: 'Active Call', artist: 'StudentConnect' });
+      }
+      navigator.mediaSession.playbackState = 'playing';
+    } catch { /* ignore */ }
+  }
+};
+
+function RemoteVideoTile({ stream, label, isLoudspeaker = true }) {
   const videoRef = useRef(null);
   const audioRef = useRef(null);
   const audioCtxRef = useRef(null);
+  const gainNodeRef = useRef(null);
 
   useEffect(() => {
     if (videoRef.current) {
+      videoRef.current.muted = true;
+      videoRef.current.volume = 0;
       videoRef.current.srcObject = stream;
       videoRef.current.play().catch(() => {});
     }
     if (audioRef.current) {
-      audioRef.current.srcObject = stream;
-      audioRef.current.volume = 0.85;
-      audioRef.current.play().catch(() => {});
+      setupGlobalTileAudio({ stream, audioEl: audioRef.current, audioCtxRef, gainNodeRef, isLoudspeaker });
     }
     return () => {
       if (audioCtxRef.current) {
         audioCtxRef.current.close().catch(() => {});
         audioCtxRef.current = null;
       }
+      gainNodeRef.current = null;
     };
   }, [stream]);
+
+  useEffect(() => {
+    if (gainNodeRef.current) {
+      gainNodeRef.current.gain.value = isLoudspeaker ? 25.0 : 1.5;
+    }
+  }, [isLoudspeaker]);
 
   return (
     <div style={{ position: 'relative', background: '#111', borderRadius: '8px', overflow: 'hidden' }}>
@@ -142,23 +217,29 @@ function RemoteVideoTile({ stream, label }) {
   );
 }
 
-function RemoteAudioTile({ stream }) {
+function RemoteAudioTile({ stream, isLoudspeaker = false }) {
   const audioRef = useRef(null);
   const audioCtxRef = useRef(null);
+  const gainNodeRef = useRef(null);
 
   useEffect(() => {
     if (audioRef.current) {
-      audioRef.current.srcObject = stream;
-      audioRef.current.volume = 0.85;
-      audioRef.current.play().catch(() => {});
+      setupGlobalTileAudio({ stream, audioEl: audioRef.current, audioCtxRef, gainNodeRef, isLoudspeaker });
     }
     return () => {
       if (audioCtxRef.current) {
         audioCtxRef.current.close().catch(() => {});
         audioCtxRef.current = null;
       }
+      gainNodeRef.current = null;
     };
   }, [stream]);
+
+  useEffect(() => {
+    if (gainNodeRef.current) {
+      gainNodeRef.current.gain.value = isLoudspeaker ? 25.0 : 1.5;
+    }
+  }, [isLoudspeaker]);
 
   return <audio ref={audioRef} autoPlay playsInline style={{ display: 'none' }} />;
 }
@@ -319,6 +400,7 @@ export default function GlobalChat() {
   const [isMicMuted, setIsMicMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(false);
   const [isFrontCamera, setIsFrontCamera] = useState(true);
+  const [isSpeakerOn, setIsSpeakerOn] = useState(false);
   const [callDuration, setCallDuration] = useState(0);
   const [showRejoinBtn, setShowRejoinBtn] = useState(false);
   const [activeMenuId, setActiveMenuId] = useState(null);
@@ -1521,7 +1603,7 @@ export default function GlobalChat() {
               </div>
               {sessionRef.current?.localStream && <LocalAudioTile stream={sessionRef.current.localStream} />}
               {Object.entries(remoteStreams).map(([uid, stream]) => (
-                <RemoteAudioTile key={uid} stream={stream} />
+                <RemoteAudioTile key={uid} stream={stream} isLoudspeaker={isSpeakerOn} />
               ))}
             </div>
           ) : (
@@ -1550,7 +1632,7 @@ export default function GlobalChat() {
                 </span>
               </div>
               {Object.entries(remoteStreams).map(([uid, stream]) => (
-                <RemoteVideoTile key={uid} stream={stream} label={usersCache[uid]?.name || 'Student'} />
+                <RemoteVideoTile key={uid} stream={stream} label={usersCache[uid]?.name || 'Student'} isLoudspeaker={isSpeakerOn} />
               ))}
             </div>
           )}
@@ -1607,6 +1689,28 @@ export default function GlobalChat() {
                 <span style={{ fontSize: '18px' }}>🔄</span>
               </button>
             )}
+
+            {/* Loudspeaker Toggle Button */}
+            <button
+              onClick={() => {
+                const next = !isSpeakerOn;
+                setIsSpeakerOn(next);
+                try {
+                  window.AndroidAudio?.setSpeakerphoneOn?.(next);
+                  window.AudioToggle?.setAudioMode?.(next ? 'speaker' : 'earpiece');
+                  window.dispatchEvent(new CustomEvent('sc-speaker-toggle', { detail: { speaker: next } }));
+                } catch { /* ignore */ }
+              }}
+              title={isSpeakerOn ? "Loudspeaker On" : "Normal Speaker"}
+              style={{
+                background: isSpeakerOn ? '#1877f2' : 'rgba(255,255,255,0.18)',
+                color: '#fff', border: 'none', width: '46px', height: '46px', borderRadius: '50%',
+                cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                transition: 'all 0.15s ease'
+              }}
+            >
+              <span style={{ fontSize: '18px' }}>{isSpeakerOn ? '🔊' : '🔈'}</span>
+            </button>
 
             {/* End Call Button */}
             <button 

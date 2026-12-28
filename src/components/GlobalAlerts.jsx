@@ -76,47 +76,62 @@ const playMessengerIncomingChime = (ctx) => {
   ];
 
   const now = ctx.currentTime;
-  let compressor;
+  let outputNode = ctx.destination;
   try {
-    compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.setValueAtTime(-10, now);
-    compressor.knee.setValueAtTime(18, now);
-    compressor.ratio.setValueAtTime(12, now);
-    compressor.attack.setValueAtTime(0.003, now);
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-8, now);
+    compressor.knee.setValueAtTime(6, now);
+    compressor.ratio.setValueAtTime(16, now);
+    compressor.attack.setValueAtTime(0.002, now);
     compressor.release.setValueAtTime(0.15, now);
     compressor.connect(ctx.destination);
+
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.type = 'lowpass';
+    lowpass.frequency.setValueAtTime(2800, now);
+    lowpass.connect(compressor);
+    outputNode = lowpass;
   } catch {
-    compressor = ctx.destination;
+    outputNode = ctx.destination;
   }
 
   notes.forEach(({ freq, delay, dur }) => {
     try {
       const oscMain = ctx.createOscillator();
-      const oscHarm = ctx.createOscillator();
+      const oscTri = ctx.createOscillator();
+      const oscSq = ctx.createOscillator();
       const gain = ctx.createGain();
 
       oscMain.type = 'sine';
       oscMain.frequency.setValueAtTime(freq, now + delay);
 
-      oscHarm.type = 'triangle';
-      oscHarm.frequency.setValueAtTime(freq * 2, now + delay);
+      oscTri.type = 'triangle';
+      oscTri.frequency.setValueAtTime(freq * 2, now + delay);
+      const triGain = ctx.createGain();
+      triGain.gain.setValueAtTime(0.32, now + delay);
 
-      const harmGain = ctx.createGain();
-      harmGain.gain.setValueAtTime(0.28, now + delay);
+      oscSq.type = 'square';
+      oscSq.frequency.setValueAtTime(freq, now + delay);
+      const sqGain = ctx.createGain();
+      sqGain.gain.setValueAtTime(0.18, now + delay);
 
       gain.gain.setValueAtTime(0.001, now + delay);
-      gain.gain.linearRampToValueAtTime(3.5, now + delay + 0.015);
+      gain.gain.linearRampToValueAtTime(6.0, now + delay + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
 
       oscMain.connect(gain);
-      oscHarm.connect(harmGain);
-      harmGain.connect(gain);
-      gain.connect(compressor);
+      oscTri.connect(triGain);
+      triGain.connect(gain);
+      oscSq.connect(sqGain);
+      sqGain.connect(gain);
+      gain.connect(outputNode);
 
       oscMain.start(now + delay);
-      oscHarm.start(now + delay);
+      oscTri.start(now + delay);
+      oscSq.start(now + delay);
       oscMain.stop(now + delay + dur + 0.05);
-      oscHarm.stop(now + delay + dur + 0.05);
+      oscTri.stop(now + delay + dur + 0.05);
+      oscSq.stop(now + delay + dur + 0.05);
     } catch {}
   });
 };

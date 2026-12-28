@@ -972,10 +972,18 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
       window.dispatchEvent(new CustomEvent('sc-speaker-toggle', { detail: { speaker: isLoudspeaker } }));
     } catch { /* ignore */ }
 
-    // 2. Browser Fallback (Mobile & Desktop Chrome/Safari)
+    // 2. Web Audio API 20x Loudspeaker Boost vs Normal Speaker
+    if (remoteAudioCtxRef.current?.state === 'suspended') {
+      await remoteAudioCtxRef.current.resume().catch(() => {});
+    }
+    if (remoteGainNodeRef.current) {
+      remoteGainNodeRef.current.gain.value = isLoudspeaker ? 25.0 : 1.5;
+    }
+
+    // 3. Single unmuted <audio> element + setSinkId + MediaSession so hardware volume buttons work in both modes
     if (remoteAudioRef.current) {
       remoteAudioRef.current.muted = false;
-      remoteAudioRef.current.volume = isLoudspeaker ? 1.0 : 0.45;
+      remoteAudioRef.current.volume = 1.0;
       if (typeof remoteAudioRef.current.setSinkId === 'function' && navigator.mediaDevices?.enumerateDevices) {
         try {
           const devices = await navigator.mediaDevices.enumerateDevices();
@@ -994,39 +1002,89 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
 
     if ('mediaSession' in navigator) {
       try {
-        if (isLoudspeaker) {
-          if (typeof window.MediaMetadata === 'function') {
-            navigator.mediaSession.metadata = new window.MediaMetadata({
-              title: 'Active Call',
-              artist: 'StudentConnect'
-            });
-          }
-          navigator.mediaSession.playbackState = 'playing';
-        } else {
-          navigator.mediaSession.metadata = null;
-          navigator.mediaSession.playbackState = 'none';
+        if (typeof window.MediaMetadata === 'function') {
+          navigator.mediaSession.metadata = new window.MediaMetadata({
+            title: 'Active Call',
+            artist: 'StudentConnect'
+          });
         }
+        navigator.mediaSession.playbackState = 'playing';
       } catch { /* ignore */ }
     }
   };
 
   const setupRemoteAudioPipeline = (stream) => {
     if (!stream || stream.getAudioTracks().length === 0) return;
+
+    // Strict zero-echo protection: always mute both <video> elements and close any prior AudioContext
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.muted = true;
+      remoteVideoRef.current.volume = 0;
+    }
+    if (localVideoRef.current) {
+      localVideoRef.current.muted = true;
+      localVideoRef.current.volume = 0;
+    }
     if (remoteAudioCtxRef.current) {
       remoteAudioCtxRef.current.close().catch(() => {});
       remoteAudioCtxRef.current = null;
     }
     remoteGainNodeRef.current = null;
-
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.muted = true;
-    }
     if (remoteAudioRef.current) {
-      if (remoteAudioRef.current.srcObject !== stream) {
+      remoteAudioRef.current.pause();
+      remoteAudioRef.current.srcObject = null;
+    }
+
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx && typeof AudioCtx.prototype.createMediaStreamDestination === 'function' && remoteAudioRef.current) {
+        const ctx = new AudioCtx();
+        remoteAudioCtxRef.current = ctx;
+
+        const source = ctx.createMediaStreamSource(stream);
+        const gainNode = ctx.createGain();
+        gainNode.gain.value = isSpeakerOnRef.current ? 25.0 : 1.5;
+        remoteGainNodeRef.current = gainNode;
+
+        const clarityFilter = ctx.createBiquadFilter();
+        clarityFilter.type = 'peaking';
+        clarityFilter.frequency.setValueAtTime(1800, ctx.currentTime);
+        clarityFilter.Q.setValueAtTime(1.0, ctx.currentTime);
+        clarityFilter.gain.setValueAtTime(4, ctx.currentTime);
+
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.setValueAtTime(-12, ctx.currentTime);
+        compressor.knee.setValueAtTime(18, ctx.currentTime);
+        compressor.ratio.setValueAtTime(12, ctx.currentTime);
+        compressor.attack.setValueAtTime(0.003, ctx.currentTime);
+        compressor.release.setValueAtTime(0.15, ctx.currentTime);
+
+        const mediaDest = ctx.createMediaStreamDestination();
+        source.connect(gainNode);
+        gainNode.connect(clarityFilter);
+        clarityFilter.connect(compressor);
+        compressor.connect(mediaDest);
+
+        remoteAudioRef.current.srcObject = mediaDest.stream;
+        remoteAudioRef.current.muted = false;
+        remoteAudioRef.current.volume = 1.0;
+        remoteAudioRef.current.play().catch(() => {});
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+      } else if (remoteAudioRef.current) {
         remoteAudioRef.current.srcObject = stream;
+        remoteAudioRef.current.muted = false;
+        remoteAudioRef.current.volume = 1.0;
+        remoteAudioRef.current.play().catch(() => {});
       }
-      remoteAudioRef.current.muted = false;
-      remoteAudioRef.current.play().catch(() => {});
+    } catch {
+      if (remoteAudioRef.current) {
+        remoteAudioRef.current.srcObject = stream;
+        remoteAudioRef.current.muted = false;
+        remoteAudioRef.current.volume = 1.0;
+        remoteAudioRef.current.play().catch(() => {});
+      }
     }
 
     applyAudioOutputRoute(isSpeakerOnRef.current);
@@ -1114,6 +1172,9 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
       setActiveCallType('video');
       setIsVideoOff(false);
       setIsFrontCamera(true);
+      isSpeakerOnRef.current = true;
+      setIsSpeakerOn(true);
+      applyAudioOutputRoute(true);
       setActiveCallSession({
         type: 'personal', chatRoomId, otherUid: targetUid, otherName: receiverName,
         otherPhoto: usersCache[targetUid] || '', callType: 'video',
@@ -1340,6 +1401,9 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
         if (data.callType === 'video' && data.upgradeOffer && data.upgradeOffer.by !== currentUid && data.upgradeOffer.ts > processedUpgradeTsRef.current && pc.signalingState !== 'closed') {
           processedUpgradeTsRef.current = data.upgradeOffer.ts;
           setActiveCallType('video');
+          isSpeakerOnRef.current = true;
+          setIsSpeakerOn(true);
+          applyAudioOutputRoute(true);
           await pc.setRemoteDescription(new RTCSessionDescription(data.upgradeOffer));
           const ans = await pc.createAnswer();
           await pc.setLocalDescription(ans);
@@ -1480,6 +1544,9 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
         if (data?.callType === 'video' && data?.upgradeOffer && data.upgradeOffer.by !== currentUid && data.upgradeOffer.ts > processedUpgradeTsRef.current && pc.signalingState !== 'closed') {
           processedUpgradeTsRef.current = data.upgradeOffer.ts;
           setActiveCallType('video');
+          isSpeakerOnRef.current = true;
+          setIsSpeakerOn(true);
+          applyAudioOutputRoute(true);
           await pc.setRemoteDescription(new RTCSessionDescription(data.upgradeOffer));
           const ans = await pc.createAnswer();
           await pc.setLocalDescription(ans);
