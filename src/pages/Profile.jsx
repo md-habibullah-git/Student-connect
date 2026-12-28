@@ -17,6 +17,17 @@ const toMillis = (createdAt) => {
   return 0;
 };
 
+const getCurrentSessionIdentity = () => {
+  let verifiedSession = null;
+  try {
+    const raw = window.localStorage.getItem('sc_verified_session');
+    if (raw) verifiedSession = JSON.parse(raw);
+  } catch { /* ignore */ }
+  const uid = verifiedSession?.uid || auth.currentUser?.uid || '';
+  const email = (verifiedSession?.email || auth.currentUser?.email || '').toLowerCase().trim();
+  return { uid, email };
+};
+
 export default function Profile({ isAdmin = false, showAll = false }) {
   const { userId } = useParams();
   const navigate = useNavigate();
@@ -70,10 +81,13 @@ export default function Profile({ isAdmin = false, showAll = false }) {
       } else if (showAll) {
         setProfiles(activeProfiles);
       } else {
-        // Default Personal Profile & Posts tab shows the current user's profile
-        const myUid = auth.currentUser?.uid;
-        const myProfile = activeProfiles.filter(p => p.id === myUid || p.uid === myUid);
-        setProfiles(myProfile.length > 0 ? myProfile : activeProfiles);
+        // Default Personal Profile & Posts tab (#/profile) shows ONLY the currently logged-in user's profile
+        const { uid: myUid, email: myEmail } = getCurrentSessionIdentity();
+        const myProfile = activeProfiles.filter(p => {
+          const pEmail = String(p.email || '').toLowerCase().trim();
+          return (myUid && (p.id === myUid || p.uid === myUid)) || (myEmail && pEmail === myEmail);
+        });
+        setProfiles(myProfile.slice(0, 1));
       }
       setLoading(false);
     }, (error) => {
@@ -86,7 +100,10 @@ export default function Profile({ isAdmin = false, showAll = false }) {
 
   // Listen to posts from the last 7 days for displayed profiles
   useEffect(() => {
-    const q = query(collection(db, "posts"));
+    const { uid: myUid, email: myEmail } = getCurrentSessionIdentity();
+    const q = (!userId && !showAll && myUid)
+      ? query(collection(db, "posts"), where("userId", "==", myUid))
+      : query(collection(db, "posts"));
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const cutoff = Date.now() - SEVEN_DAYS_MS;
       const map = {};
@@ -94,8 +111,13 @@ export default function Profile({ isAdmin = false, showAll = false }) {
         const data = { id: d.id, ...d.data() };
         const ms = toMillis(data.createdAt);
         if (ms > 0 && ms < cutoff) return;
-        const ownerId = data.userId;
+        const ownerId = data.userId || data.authorUid || data.uid;
         if (!ownerId) return;
+        if (!userId && !showAll) {
+          const postEmail = String(data.authorEmail || data.userEmail || data.email || '').toLowerCase().trim();
+          const matchesMe = (myUid && ownerId === myUid) || (myEmail && postEmail === myEmail);
+          if (!matchesMe) return;
+        }
         if (!map[ownerId]) map[ownerId] = [];
         map[ownerId].push(data);
       });
@@ -105,7 +127,7 @@ export default function Profile({ isAdmin = false, showAll = false }) {
       setUserPostsMap(map);
     });
     return () => unsubscribe();
-  }, []);
+  }, [userId, showAll]);
 
   const handleCopyProfileLink = (targetId) => {
     const shareUrl = `${window.location.origin}${window.location.pathname}#/profile/${targetId}`;
@@ -174,11 +196,15 @@ export default function Profile({ isAdmin = false, showAll = false }) {
     <div style={{ maxWidth: '600px', margin: '0 auto', paddingBottom: '30px' }}>
 
       {profiles.map(user => {
-        const isCurrentUser = auth.currentUser?.uid === user.id || auth.currentUser?.uid === user.uid;
+        const { uid: myUid, email: myEmail } = getCurrentSessionIdentity();
+        const userEmail = String(user.email || '').toLowerCase().trim();
+        const isCurrentUser =
+          (myUid && (myUid === user.id || myUid === user.uid)) ||
+          (myEmail && userEmail === myEmail);
         const profileUniqueId = user.uid || user.id || '';
         const userPhotoUrl = user.photo && user.photo.trim() !== '' ? user.photo : fallbackAvatar(user.name);
         const isShowing3D = Boolean(show3DCardMap[user.id]);
-        const userPosts = userPostsMap[profileUniqueId] || [];
+        const userPosts = userPostsMap[profileUniqueId] || userPostsMap[user.id] || [];
 
         return (
           <div key={user.id}>
