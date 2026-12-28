@@ -661,20 +661,31 @@ export default function Login() {
             >
               ← Use a different email
             </button>
-            <a
-              href="mailto:"
+            <button
+              type="button"
+              onClick={() => {
+                const ua = navigator.userAgent || '';
+                const isAndroid = /Android/i.test(ua);
+                const isIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+                if (isAndroid) {
+                  window.location.href = `intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.APP_EMAIL;S.browser_fallback_url=${encodeURIComponent('https://mail.google.com/')};end`;
+                } else if (isIOS) {
+                  window.location.href = 'message://';
+                } else {
+                  window.open('https://mail.google.com/', '_blank', 'noopener,noreferrer');
+                }
+              }}
               className="fb-lite-btn fb-lite-btn-primary"
               style={{
-                display: 'inline-block',
-                textDecoration: 'none',
                 padding: '10px 14px',
                 fontSize: '14px',
                 fontWeight: '700',
-                borderRadius: '8px'
+                borderRadius: '8px',
+                cursor: 'pointer'
               }}
             >
               📧 Open Email App
-            </a>
+            </button>
           </div>
         )}
 
