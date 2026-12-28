@@ -180,7 +180,7 @@ const playMessengerOutgoingPulse = (ctx) => {
       osc.frequency.setValueAtTime(freq, now + delay);
 
       gain.gain.setValueAtTime(0.0001, now + delay);
-      gain.gain.linearRampToValueAtTime(0.25, now + delay + 0.02);
+      gain.gain.linearRampToValueAtTime(0.12, now + delay + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
 
       osc.connect(gain);
@@ -436,7 +436,8 @@ export default function GlobalAlerts() {
     const unsubscribe = onSnapshot(doc(db, "global-calls", GLOBAL_ROOM_ID), (snap) => {
       if (snap.exists()) {
         const data = snap.data();
-        if (data.hostId === currentUid && data.status === "ringing") {
+        const otherJoined = Array.isArray(data.participants) && data.participants.some(p => p !== currentUid);
+        if (data.hostId === currentUid && data.status === "ringing" && !otherJoined) {
           setOutgoingGlobalCall({ roomId: GLOBAL_ROOM_ID });
           return;
         }

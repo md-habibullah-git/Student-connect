@@ -1038,7 +1038,67 @@ export default function GlobalChat() {
         const nextEnabled = !videoTracks[0].enabled;
         videoTracks.forEach(t => { t.enabled = nextEnabled; });
         setIsVideoOff(!nextEnabled);
+      } else if (activeCallType === 'video') {
+        switchToVideoCall();
       }
+    }
+  };
+
+  const switchToVideoCall = async () => {
+    try {
+      const s = ensureSession();
+      const stream = s.localStream || await getLocalStream('video');
+      if (!stream) return;
+
+      const camStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+      const newVideoTrack = camStream.getVideoTracks()[0];
+      if (!newVideoTrack) return;
+
+      const oldTrack = stream.getVideoTracks()[0];
+      if (oldTrack) {
+        oldTrack.stop();
+        stream.removeTrack(oldTrack);
+      }
+      stream.addTrack(newVideoTrack);
+      if (localVideoRef.current) {
+        localVideoRef.current.muted = true;
+        localVideoRef.current.volume = 0;
+        localVideoRef.current.srcObject = stream;
+        localVideoRef.current.play().catch(() => {});
+      }
+
+      const pcs = s.peerConnections || {};
+      for (const [peerUid, pc] of Object.entries(pcs)) {
+        const senders = pc.getSenders ? pc.getSenders() : [];
+        const videoSender = senders.find(snd => snd.track && snd.track.kind === 'video');
+        if (videoSender) {
+          await videoSender.replaceTrack(newVideoTrack);
+        } else {
+          pc.addTrack(newVideoTrack, stream);
+          try {
+            const isInitiator = currentUid < peerUid;
+            const pairKey = isInitiator ? `${currentUid}_${peerUid}` : `${peerUid}_${currentUid}`;
+            const connRef = doc(db, "global-calls", globalRoomId, "connections", pairKey);
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            await setDoc(connRef, { offer: { type: offer.type, sdp: offer.sdp }, upgradedAt: Date.now() }, { merge: true });
+          } catch { /* ignore */ }
+        }
+      }
+
+      s.callType = 'video';
+      setActiveCallType('video');
+      setIsVideoOff(false);
+      setIsFrontCamera(true);
+      setIsSpeakerOn(true);
+      setActiveGlobalCallSession(s);
+      await updateDoc(doc(db, "global-calls", globalRoomId), { callType: 'video' }).catch(() => {});
+    } catch (err) {
+      console.error("Switch to global video call failed:", err);
+      alert("📹 Could not access camera to switch to video call.");
     }
   };
 
@@ -1361,6 +1421,7 @@ export default function GlobalChat() {
       }
 
       callStartTimeRef.current = startedAt;
+      setIsSpeakerOn(callType === 'video');
       setActiveCallType(callType);
       setInCall(true);
       setActiveGlobalCallSession(sessionRef.current);
@@ -1384,8 +1445,13 @@ export default function GlobalChat() {
         if (!callHistory[currentUid]) {
           callHistory[currentUid] = { name: currentUserName, joinedAt: Date.now() };
         }
-        await updateDoc(callDocRef, { participants: updatedParts, callHistory });
+        await updateDoc(callDocRef, {
+          participants: updatedParts,
+          callHistory,
+          ...(updatedParts.length > 1 ? { status: 'accepted' } : {})
+        });
         callStartTimeRef.current = Date.now();
+        setIsSpeakerOn(callType === 'video');
         setActiveCallType(callType);
         setInCall(true);
         setActiveGlobalCallSession(sessionRef.current);
@@ -1658,8 +1724,8 @@ export default function GlobalChat() {
               <span style={{ fontSize: '18px' }}>{isMicMuted ? '🔇' : '🎙️'}</span>
             </button>
 
-            {/* Video Camera Toggle Button */}
-            {activeCallType === 'video' && (
+            {/* Video Camera Toggle Button (or Switch to Video Call during Audio Call) */}
+            {activeCallType === 'video' ? (
               <button
                 onClick={toggleVideo}
                 title={isVideoOff ? "Turn Camera On" : "Turn Camera Off"}
@@ -1671,6 +1737,19 @@ export default function GlobalChat() {
                 }}
               >
                 <span style={{ fontSize: '18px' }}>{isVideoOff ? '🚫' : '📹'}</span>
+              </button>
+            ) : (
+              <button
+                onClick={switchToVideoCall}
+                title="Switch to Video Call"
+                style={{
+                  background: 'rgba(255,255,255,0.18)',
+                  color: '#fff', border: 'none', width: '46px', height: '46px', borderRadius: '50%',
+                  cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <span style={{ fontSize: '18px' }}>📹</span>
               </button>
             )}
 
