@@ -661,6 +661,20 @@ export default function Login() {
             >
               ← Use a different email
             </button>
+            <a
+              href="mailto:"
+              className="fb-lite-btn fb-lite-btn-primary"
+              style={{
+                display: 'inline-block',
+                textDecoration: 'none',
+                padding: '10px 14px',
+                fontSize: '14px',
+                fontWeight: '700',
+                borderRadius: '8px'
+              }}
+            >
+              📧 Open Email App
+            </a>
           </div>
         )}
 
