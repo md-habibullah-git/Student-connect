@@ -966,63 +966,31 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
 
   const setupRemoteAudioPipeline = (stream) => {
     if (!stream || stream.getAudioTracks().length === 0) return;
-    try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      if (!remoteAudioCtxRef.current || remoteAudioCtxRef.current.state === 'closed') {
-        const ctx = new AudioCtx();
-        remoteAudioCtxRef.current = ctx;
-        const source = ctx.createMediaStreamSource(stream);
-        const gainNode = ctx.createGain();
-        gainNode.gain.value = isSpeakerOnRef.current ? 4.8 : 2.8;
-        remoteGainNodeRef.current = gainNode;
+    if (remoteAudioCtxRef.current) {
+      remoteAudioCtxRef.current.close().catch(() => {});
+      remoteAudioCtxRef.current = null;
+    }
+    remoteGainNodeRef.current = null;
 
-        const compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.setValueAtTime(-14, ctx.currentTime);
-        compressor.knee.setValueAtTime(20, ctx.currentTime);
-        compressor.ratio.setValueAtTime(8, ctx.currentTime);
-        compressor.attack.setValueAtTime(0.003, ctx.currentTime);
-        compressor.release.setValueAtTime(0.15, ctx.currentTime);
-
-        source.connect(gainNode);
-        gainNode.connect(compressor);
-
-        // Route via MediaStreamAudioDestinationNode -> unmuted <audio> so mobile hardware volume buttons control call volume cleanly without echo
-        if (typeof ctx.createMediaStreamDestination === 'function' && remoteAudioRef.current) {
-          const mediaDest = ctx.createMediaStreamDestination();
-          compressor.connect(mediaDest);
-          remoteAudioRef.current.srcObject = mediaDest.stream;
-          remoteAudioRef.current.muted = false;
-          remoteAudioRef.current.volume = 1.0;
-          remoteAudioRef.current.play().catch(() => {});
-        } else {
-          compressor.connect(ctx.destination);
-          if (remoteAudioRef.current) {
-            remoteAudioRef.current.muted = true;
-          }
-        }
-      }
-      if (remoteAudioCtxRef.current.state === 'suspended') {
-        remoteAudioCtxRef.current.resume().catch(() => {});
-      }
-      if ('mediaSession' in navigator) {
-        try {
-          if (typeof window.MediaMetadata === 'function') {
-            navigator.mediaSession.metadata = new window.MediaMetadata({
-              title: receiverName || 'StudentConnect Call',
-              artist: 'StudentConnect'
-            });
-          }
-          navigator.mediaSession.playbackState = 'playing';
-        } catch { /* ignore */ }
-      }
-    } catch {
-      if (remoteAudioRef.current) {
+    if (remoteAudioRef.current) {
+      if (remoteAudioRef.current.srcObject !== stream) {
         remoteAudioRef.current.srcObject = stream;
-        remoteAudioRef.current.muted = false;
-        remoteAudioRef.current.volume = 1.0;
-        remoteAudioRef.current.play().catch(() => {});
       }
+      remoteAudioRef.current.muted = false;
+      remoteAudioRef.current.volume = isSpeakerOnRef.current ? 1.0 : 0.65;
+      remoteAudioRef.current.play().catch(() => {});
+    }
+
+    if ('mediaSession' in navigator) {
+      try {
+        if (typeof window.MediaMetadata === 'function') {
+          navigator.mediaSession.metadata = new window.MediaMetadata({
+            title: 'Active Call',
+            artist: 'StudentConnect'
+          });
+        }
+        navigator.mediaSession.playbackState = 'playing';
+      } catch { /* ignore */ }
     }
   };
 
@@ -1038,21 +1006,9 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
       }
     } catch { /* ignore */ }
 
-    if (remoteAudioCtxRef.current?.state === 'suspended') {
-      await remoteAudioCtxRef.current.resume().catch(() => {});
-    }
-    if (!remoteGainNodeRef.current && remoteStreamRef.current) {
-      setupRemoteAudioPipeline(remoteStreamRef.current);
-    }
-    if (remoteGainNodeRef.current) {
-      remoteGainNodeRef.current.gain.value = next ? 4.8 : 2.8;
-    }
-
     if (remoteAudioRef.current) {
-      if (!remoteGainNodeRef.current) {
-        remoteAudioRef.current.muted = false;
-        remoteAudioRef.current.volume = next ? 1.0 : 0.7;
-      }
+      remoteAudioRef.current.muted = false;
+      remoteAudioRef.current.volume = next ? 1.0 : 0.65;
       if (typeof remoteAudioRef.current.setSinkId === 'function' && navigator.mediaDevices?.enumerateDevices) {
         try {
           const devices = await navigator.mediaDevices.enumerateDevices();
