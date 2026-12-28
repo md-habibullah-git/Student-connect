@@ -971,6 +971,7 @@ export default function GlobalChat() {
       if (oldTrack) {
         oldTrack.stop();
         stream.removeTrack(oldTrack);
+        await new Promise(r => setTimeout(r, 100));
       }
 
       let newStream = null;

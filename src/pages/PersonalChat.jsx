@@ -285,6 +285,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
   const remoteVideoRef = useRef(null);
   const remoteAudioRef = useRef(null);
   const remoteAudioCtxRef = useRef(null);
+  const remoteGainNodeRef = useRef(null);
   const peerConnectionRef = useRef(null);
   const localStreamRef = useRef(null);
   const remoteStreamRef = useRef(null);
@@ -932,6 +933,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
     if (unsubscribeCallSignalRef.current) { unsubscribeCallSignalRef.current(); unsubscribeCallSignalRef.current = null; }
     if (unsubscribeCandidatesRef.current) { unsubscribeCandidatesRef.current(); unsubscribeCandidatesRef.current = null; }
     if (remoteAudioCtxRef.current) { remoteAudioCtxRef.current.close().catch(() => {}); remoteAudioCtxRef.current = null; }
+    remoteGainNodeRef.current = null;
     if (peerConnectionRef.current) { peerConnectionRef.current.close(); peerConnectionRef.current = null; }
     if (localStreamRef.current) { localStreamRef.current.getTracks().forEach(track => track.stop()); localStreamRef.current = null; }
     if (remoteStreamRef.current) { remoteStreamRef.current.getTracks().forEach(track => track.stop()); remoteStreamRef.current = null; }
@@ -957,6 +959,34 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
     return () => clearInterval(timer);
   }, [inCall, isCallConnected]);
 
+  const setupRemoteAudioPipeline = (stream) => {
+    if (!stream || stream.getAudioTracks().length === 0) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!remoteAudioCtxRef.current || remoteAudioCtxRef.current.state === 'closed') {
+        remoteAudioCtxRef.current = new AudioCtx();
+        const source = remoteAudioCtxRef.current.createMediaStreamSource(stream);
+        const gainNode = remoteAudioCtxRef.current.createGain();
+        gainNode.gain.value = isSpeakerOn ? 2.8 : 0.6;
+        source.connect(gainNode);
+        gainNode.connect(remoteAudioCtxRef.current.destination);
+        remoteGainNodeRef.current = gainNode;
+      }
+      if (remoteAudioCtxRef.current.state === 'suspended') {
+        remoteAudioCtxRef.current.resume().catch(() => {});
+      }
+      if (remoteAudioRef.current) {
+        remoteAudioRef.current.muted = true;
+      }
+    } catch {
+      if (remoteAudioRef.current) {
+        remoteAudioRef.current.muted = false;
+        remoteAudioRef.current.volume = isSpeakerOn ? 1.0 : 0.45;
+      }
+    }
+  };
+
   const toggleSpeaker = async () => {
     const next = !isSpeakerOn;
     setIsSpeakerOn(next);
@@ -968,10 +998,22 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
       }
     } catch { /* ignore */ }
 
-    const applyAudioOutput = async (el) => {
-      if (!el) return;
-      el.volume = next ? 1.0 : 0.45;
-      if (typeof el.setSinkId === 'function' && navigator.mediaDevices?.enumerateDevices) {
+    if (remoteAudioCtxRef.current?.state === 'suspended') {
+      await remoteAudioCtxRef.current.resume().catch(() => {});
+    }
+    if (!remoteGainNodeRef.current && remoteStreamRef.current) {
+      setupRemoteAudioPipeline(remoteStreamRef.current);
+    }
+    if (remoteGainNodeRef.current) {
+      remoteGainNodeRef.current.gain.value = next ? 2.8 : 0.6;
+    }
+
+    if (remoteAudioRef.current) {
+      if (!remoteGainNodeRef.current) {
+        remoteAudioRef.current.muted = false;
+        remoteAudioRef.current.volume = next ? 1.0 : 0.45;
+      }
+      if (typeof remoteAudioRef.current.setSinkId === 'function' && navigator.mediaDevices?.enumerateDevices) {
         try {
           const devices = await navigator.mediaDevices.enumerateDevices();
           const outputs = devices.filter(d => d.kind === 'audiooutput');
@@ -980,14 +1022,12 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
               ? outputs.find(d => /speaker/i.test(d.label)) || outputs.find(d => d.deviceId === 'default') || outputs[0]
               : outputs.find(d => /earpiece|handset|receiver|communications/i.test(d.label)) || outputs.find(d => d.deviceId === 'default') || outputs[0];
             if (preferred?.deviceId) {
-              await el.setSinkId(preferred.deviceId).catch(() => {});
+              await remoteAudioRef.current.setSinkId(preferred.deviceId).catch(() => {});
             }
           }
         } catch { /* ignore setSinkId errors */ }
       }
-    };
-
-    await applyAudioOutput(remoteAudioRef.current);
+    }
   };
 
   const formatCallDuration = (secs) => {
@@ -1083,10 +1123,11 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
       const oldTrack = localStreamRef.current.getVideoTracks()[0];
       const oldDeviceId = oldTrack?.getSettings?.()?.deviceId;
 
-      // Stop old track FIRST so mobile cameras release hardware lock before re-opening
+      // Stop old track FIRST and wait 100ms so mobile cameras release hardware lock before re-opening
       if (oldTrack) {
         oldTrack.stop();
         localStreamRef.current.removeTrack(oldTrack);
+        await new Promise(r => setTimeout(r, 100));
       }
 
       let newStream = null;
@@ -1187,8 +1228,8 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
       }
       if (remoteAudioRef.current && remoteStreamRef.current) {
         remoteAudioRef.current.srcObject = remoteStreamRef.current;
-        remoteAudioRef.current.volume = isSpeakerOn ? 1.0 : 0.45;
         remoteAudioRef.current.play().catch(() => {});
+        setupRemoteAudioPipeline(remoteStreamRef.current);
       }
     }
   }, [inCall, activeCallType]);
@@ -1225,6 +1266,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
         if (remoteAudioRef.current) {
           remoteAudioRef.current.srcObject = remoteStreamRef.current;
           remoteAudioRef.current.play().catch(() => {});
+          setupRemoteAudioPipeline(remoteStreamRef.current);
         }
       });
 
@@ -1377,6 +1419,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
         if (remoteAudioRef.current) {
           remoteAudioRef.current.srcObject = remoteStreamRef.current;
           remoteAudioRef.current.play().catch(() => {});
+          setupRemoteAudioPipeline(remoteStreamRef.current);
         }
       });
 
