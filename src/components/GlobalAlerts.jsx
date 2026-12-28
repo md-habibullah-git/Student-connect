@@ -76,23 +76,47 @@ const playMessengerIncomingChime = (ctx) => {
   ];
 
   const now = ctx.currentTime;
+  let compressor;
+  try {
+    compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-12, now);
+    compressor.knee.setValueAtTime(18, now);
+    compressor.ratio.setValueAtTime(8, now);
+    compressor.attack.setValueAtTime(0.003, now);
+    compressor.release.setValueAtTime(0.15, now);
+    compressor.connect(ctx.destination);
+  } catch {
+    compressor = ctx.destination;
+  }
+
   notes.forEach(({ freq, delay, dur }) => {
     try {
-      const osc = ctx.createOscillator();
+      const oscMain = ctx.createOscillator();
+      const oscHarm = ctx.createOscillator();
       const gain = ctx.createGain();
 
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + delay);
+      oscMain.type = 'sine';
+      oscMain.frequency.setValueAtTime(freq, now + delay);
+
+      oscHarm.type = 'triangle';
+      oscHarm.frequency.setValueAtTime(freq * 2, now + delay);
+
+      const harmGain = ctx.createGain();
+      harmGain.gain.setValueAtTime(0.28, now + delay);
 
       gain.gain.setValueAtTime(0.001, now + delay);
-      gain.gain.linearRampToValueAtTime(0.95, now + delay + 0.015);
+      gain.gain.linearRampToValueAtTime(1.85, now + delay + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
 
-      osc.connect(gain);
-      gain.connect(ctx.destination);
+      oscMain.connect(gain);
+      oscHarm.connect(harmGain);
+      harmGain.connect(gain);
+      gain.connect(compressor);
 
-      osc.start(now + delay);
-      osc.stop(now + delay + dur + 0.05);
+      oscMain.start(now + delay);
+      oscHarm.start(now + delay);
+      oscMain.stop(now + delay + dur + 0.05);
+      oscHarm.stop(now + delay + dur + 0.05);
     } catch {}
   });
 };
@@ -127,7 +151,20 @@ const playMessengerOutgoingPulse = (ctx) => {
   if (ctx.state === 'suspended') ctx.resume();
 
   const now = ctx.currentTime;
-  // Soft gentle two-tone chime (440Hz -> 659Hz)
+  let compressor;
+  try {
+    compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-12, now);
+    compressor.knee.setValueAtTime(18, now);
+    compressor.ratio.setValueAtTime(8, now);
+    compressor.attack.setValueAtTime(0.003, now);
+    compressor.release.setValueAtTime(0.15, now);
+    compressor.connect(ctx.destination);
+  } catch {
+    compressor = ctx.destination;
+  }
+
+  // Loud clear two-tone outgoing ringback chime (440Hz -> 659Hz)
   const pulses = [
     { freq: 440, delay: 0.0, dur: 0.28 },
     { freq: 659, delay: 0.22, dur: 0.35 }
@@ -135,20 +172,30 @@ const playMessengerOutgoingPulse = (ctx) => {
 
   pulses.forEach(({ freq, delay, dur }) => {
     try {
-      const osc = ctx.createOscillator();
+      const oscMain = ctx.createOscillator();
+      const oscHarm = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + delay);
+      const harmGain = ctx.createGain();
+
+      oscMain.type = 'sine';
+      oscMain.frequency.setValueAtTime(freq, now + delay);
+      oscHarm.type = 'triangle';
+      oscHarm.frequency.setValueAtTime(freq * 2, now + delay);
+      harmGain.gain.setValueAtTime(0.25, now + delay);
 
       gain.gain.setValueAtTime(0.0001, now + delay);
-      gain.gain.linearRampToValueAtTime(0.95, now + delay + 0.02);
+      gain.gain.linearRampToValueAtTime(1.85, now + delay + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
 
-      osc.connect(gain);
-      gain.connect(ctx.destination);
+      oscMain.connect(gain);
+      oscHarm.connect(harmGain);
+      harmGain.connect(gain);
+      gain.connect(compressor);
 
-      osc.start(now + delay);
-      osc.stop(now + delay + dur + 0.05);
+      oscMain.start(now + delay);
+      oscHarm.start(now + delay);
+      oscMain.stop(now + delay + dur + 0.05);
+      oscHarm.stop(now + delay + dur + 0.05);
     } catch {}
   });
 };

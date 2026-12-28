@@ -286,6 +286,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
   const remoteAudioRef = useRef(null);
   const remoteAudioCtxRef = useRef(null);
   const remoteGainNodeRef = useRef(null);
+  const isSpeakerOnRef = useRef(false);
   const peerConnectionRef = useRef(null);
   const localStreamRef = useRef(null);
   const remoteStreamRef = useRef(null);
@@ -943,9 +944,13 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
     setIsMicMuted(false);
     setIsVideoOff(false);
     setIsFrontCamera(true);
+    isSpeakerOnRef.current = false;
     setIsSpeakerOn(false);
     setIsCallConnected(false);
     setCallDuration(0);
+    if ('mediaSession' in navigator) {
+      try { navigator.mediaSession.playbackState = 'none'; } catch { /* ignore */ }
+    }
     clearActiveCallSession();
   };
 
@@ -965,30 +970,65 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
       if (!remoteAudioCtxRef.current || remoteAudioCtxRef.current.state === 'closed') {
-        remoteAudioCtxRef.current = new AudioCtx();
-        const source = remoteAudioCtxRef.current.createMediaStreamSource(stream);
-        const gainNode = remoteAudioCtxRef.current.createGain();
-        gainNode.gain.value = isSpeakerOn ? 2.8 : 0.6;
-        source.connect(gainNode);
-        gainNode.connect(remoteAudioCtxRef.current.destination);
+        const ctx = new AudioCtx();
+        remoteAudioCtxRef.current = ctx;
+        const source = ctx.createMediaStreamSource(stream);
+        const gainNode = ctx.createGain();
+        gainNode.gain.value = isSpeakerOnRef.current ? 4.8 : 2.8;
         remoteGainNodeRef.current = gainNode;
+
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.setValueAtTime(-14, ctx.currentTime);
+        compressor.knee.setValueAtTime(20, ctx.currentTime);
+        compressor.ratio.setValueAtTime(8, ctx.currentTime);
+        compressor.attack.setValueAtTime(0.003, ctx.currentTime);
+        compressor.release.setValueAtTime(0.15, ctx.currentTime);
+
+        source.connect(gainNode);
+        gainNode.connect(compressor);
+
+        // Route via MediaStreamAudioDestinationNode -> unmuted <audio> so mobile hardware volume buttons control call volume cleanly without echo
+        if (typeof ctx.createMediaStreamDestination === 'function' && remoteAudioRef.current) {
+          const mediaDest = ctx.createMediaStreamDestination();
+          compressor.connect(mediaDest);
+          remoteAudioRef.current.srcObject = mediaDest.stream;
+          remoteAudioRef.current.muted = false;
+          remoteAudioRef.current.volume = 1.0;
+          remoteAudioRef.current.play().catch(() => {});
+        } else {
+          compressor.connect(ctx.destination);
+          if (remoteAudioRef.current) {
+            remoteAudioRef.current.muted = true;
+          }
+        }
       }
       if (remoteAudioCtxRef.current.state === 'suspended') {
         remoteAudioCtxRef.current.resume().catch(() => {});
       }
-      if (remoteAudioRef.current) {
-        remoteAudioRef.current.muted = true;
+      if ('mediaSession' in navigator) {
+        try {
+          if (typeof window.MediaMetadata === 'function') {
+            navigator.mediaSession.metadata = new window.MediaMetadata({
+              title: receiverName || 'StudentConnect Call',
+              artist: 'StudentConnect'
+            });
+          }
+          navigator.mediaSession.playbackState = 'playing';
+        } catch { /* ignore */ }
       }
     } catch {
       if (remoteAudioRef.current) {
+        remoteAudioRef.current.srcObject = stream;
         remoteAudioRef.current.muted = false;
-        remoteAudioRef.current.volume = isSpeakerOn ? 1.0 : 0.45;
+        remoteAudioRef.current.volume = 1.0;
+        remoteAudioRef.current.play().catch(() => {});
       }
     }
   };
 
   const toggleSpeaker = async () => {
     const next = !isSpeakerOn;
+    isSpeakerOnRef.current = next;
     setIsSpeakerOn(next);
 
     // Try native WebView / Capacitor bridge if present
@@ -1005,13 +1045,13 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
       setupRemoteAudioPipeline(remoteStreamRef.current);
     }
     if (remoteGainNodeRef.current) {
-      remoteGainNodeRef.current.gain.value = next ? 2.8 : 0.6;
+      remoteGainNodeRef.current.gain.value = next ? 4.8 : 2.8;
     }
 
     if (remoteAudioRef.current) {
       if (!remoteGainNodeRef.current) {
         remoteAudioRef.current.muted = false;
-        remoteAudioRef.current.volume = next ? 1.0 : 0.45;
+        remoteAudioRef.current.volume = next ? 1.0 : 0.7;
       }
       if (typeof remoteAudioRef.current.setSinkId === 'function' && navigator.mediaDevices?.enumerateDevices) {
         try {
@@ -1362,6 +1402,9 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
         });
       });
 
+      const defaultSpeaker = callType === 'video';
+      isSpeakerOnRef.current = defaultSpeaker;
+      setIsSpeakerOn(defaultSpeaker);
       setActiveCallType(callType);
       setInCall(true);
       setActiveCallSession({
@@ -1478,6 +1521,9 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
         }
       });
 
+      const defaultSpeaker = callType === 'video';
+      isSpeakerOnRef.current = defaultSpeaker;
+      setIsSpeakerOn(defaultSpeaker);
       setActiveCallType(callType);
       setInCall(true);
       setActiveCallSession({
