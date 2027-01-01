@@ -110,24 +110,29 @@ const createBoostedAudioFromElement = (audioElement, boostLevel = 10) => {
   }
 };
 
-const setupGlobalTileAudio = ({ stream, audioEl, audioCtxRef, gainNodeRef, isLoudspeaker }) => {
+const setupGlobalTileAudio = ({ stream, audioEl, audioCtxRef, gainNodeRef, keepAliveRef, isLoudspeaker }) => {
   if (!stream || !audioEl) return;
   if (audioCtxRef.current) {
     audioCtxRef.current.close().catch(() => {});
     audioCtxRef.current = null;
   }
   gainNodeRef.current = null;
+  if (keepAliveRef?.current) {
+    keepAliveRef.current.pause();
+    keepAliveRef.current.src = '';
+    keepAliveRef.current = null;
+  }
   audioEl.pause();
   audioEl.srcObject = null;
 
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (AudioCtx && typeof AudioCtx.prototype.createMediaStreamDestination === 'function' && stream.getAudioTracks().length > 0) {
+    if (AudioCtx && stream.getAudioTracks().length > 0) {
       const ctx = new AudioCtx();
       audioCtxRef.current = ctx;
       const source = ctx.createMediaStreamSource(stream);
       const gainNode = ctx.createGain();
-      gainNode.gain.value = isLoudspeaker ? 25.0 : 1.5;
+      gainNode.gain.value = isLoudspeaker ? 25.0 : 0.65;
       gainNodeRef.current = gainNode;
 
       const clarityFilter = ctx.createBiquadFilter();
@@ -143,27 +148,37 @@ const setupGlobalTileAudio = ({ stream, audioEl, audioCtxRef, gainNodeRef, isLou
       compressor.attack.setValueAtTime(0.003, ctx.currentTime);
       compressor.release.setValueAtTime(0.15, ctx.currentTime);
 
-      const mediaDest = ctx.createMediaStreamDestination();
       source.connect(gainNode);
       gainNode.connect(clarityFilter);
       clarityFilter.connect(compressor);
-      compressor.connect(mediaDest);
-
-      audioEl.srcObject = mediaDest.stream;
-      audioEl.muted = false;
-      audioEl.volume = 1.0;
-      audioEl.play().catch(() => {});
+      compressor.connect(ctx.destination);
       if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+
+      // Silent WebRTC stream keeper (muted = true, volume = 0)
+      audioEl.srcObject = stream;
+      audioEl.muted = true;
+      audioEl.volume = 0;
+      audioEl.play().catch(() => {});
+
+      if (keepAliveRef) {
+        try {
+          const keepAlive = new Audio('data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA');
+          keepAlive.loop = true;
+          keepAlive.volume = 0.001;
+          keepAlive.play().catch(() => {});
+          keepAliveRef.current = keepAlive;
+        } catch { /* ignore */ }
+      }
     } else {
       audioEl.srcObject = stream;
       audioEl.muted = false;
-      audioEl.volume = 1.0;
+      audioEl.volume = isLoudspeaker ? 1.0 : 0.65;
       audioEl.play().catch(() => {});
     }
   } catch {
     audioEl.srcObject = stream;
     audioEl.muted = false;
-    audioEl.volume = 1.0;
+    audioEl.volume = isLoudspeaker ? 1.0 : 0.65;
     audioEl.play().catch(() => {});
   }
 
@@ -182,6 +197,7 @@ function RemoteVideoTile({ stream, label, isLoudspeaker = true }) {
   const audioRef = useRef(null);
   const audioCtxRef = useRef(null);
   const gainNodeRef = useRef(null);
+  const keepAliveRef = useRef(null);
 
   useEffect(() => {
     if (videoRef.current) {
@@ -191,7 +207,7 @@ function RemoteVideoTile({ stream, label, isLoudspeaker = true }) {
       videoRef.current.play().catch(() => {});
     }
     if (audioRef.current) {
-      setupGlobalTileAudio({ stream, audioEl: audioRef.current, audioCtxRef, gainNodeRef, isLoudspeaker });
+      setupGlobalTileAudio({ stream, audioEl: audioRef.current, audioCtxRef, gainNodeRef, keepAliveRef, isLoudspeaker });
     }
     return () => {
       if (audioCtxRef.current) {
@@ -199,12 +215,17 @@ function RemoteVideoTile({ stream, label, isLoudspeaker = true }) {
         audioCtxRef.current = null;
       }
       gainNodeRef.current = null;
+      if (keepAliveRef.current) {
+        keepAliveRef.current.pause();
+        keepAliveRef.current.src = '';
+        keepAliveRef.current = null;
+      }
     };
   }, [stream]);
 
   useEffect(() => {
     if (gainNodeRef.current) {
-      gainNodeRef.current.gain.value = isLoudspeaker ? 25.0 : 1.5;
+      gainNodeRef.current.gain.value = isLoudspeaker ? 25.0 : 0.65;
     }
   }, [isLoudspeaker]);
 
@@ -221,10 +242,11 @@ function RemoteAudioTile({ stream, isLoudspeaker = false }) {
   const audioRef = useRef(null);
   const audioCtxRef = useRef(null);
   const gainNodeRef = useRef(null);
+  const keepAliveRef = useRef(null);
 
   useEffect(() => {
     if (audioRef.current) {
-      setupGlobalTileAudio({ stream, audioEl: audioRef.current, audioCtxRef, gainNodeRef, isLoudspeaker });
+      setupGlobalTileAudio({ stream, audioEl: audioRef.current, audioCtxRef, gainNodeRef, keepAliveRef, isLoudspeaker });
     }
     return () => {
       if (audioCtxRef.current) {
@@ -232,12 +254,17 @@ function RemoteAudioTile({ stream, isLoudspeaker = false }) {
         audioCtxRef.current = null;
       }
       gainNodeRef.current = null;
+      if (keepAliveRef.current) {
+        keepAliveRef.current.pause();
+        keepAliveRef.current.src = '';
+        keepAliveRef.current = null;
+      }
     };
   }, [stream]);
 
   useEffect(() => {
     if (gainNodeRef.current) {
-      gainNodeRef.current.gain.value = isLoudspeaker ? 25.0 : 1.5;
+      gainNodeRef.current.gain.value = isLoudspeaker ? 25.0 : 0.65;
     }
   }, [isLoudspeaker]);
 

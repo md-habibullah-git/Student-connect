@@ -286,6 +286,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
   const remoteAudioRef = useRef(null);
   const remoteAudioCtxRef = useRef(null);
   const remoteGainNodeRef = useRef(null);
+  const keepAliveAudioRef = useRef(null);
   const isSpeakerOnRef = useRef(false);
   const peerConnectionRef = useRef(null);
   const localStreamRef = useRef(null);
@@ -935,6 +936,11 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
     if (unsubscribeCandidatesRef.current) { unsubscribeCandidatesRef.current(); unsubscribeCandidatesRef.current = null; }
     if (remoteAudioCtxRef.current) { remoteAudioCtxRef.current.close().catch(() => {}); remoteAudioCtxRef.current = null; }
     remoteGainNodeRef.current = null;
+    if (keepAliveAudioRef.current) {
+      keepAliveAudioRef.current.pause();
+      keepAliveAudioRef.current.src = '';
+      keepAliveAudioRef.current = null;
+    }
     if (peerConnectionRef.current) { peerConnectionRef.current.close(); peerConnectionRef.current = null; }
     if (localStreamRef.current) { localStreamRef.current.getTracks().forEach(track => track.stop()); localStreamRef.current = null; }
     if (remoteStreamRef.current) { remoteStreamRef.current.getTracks().forEach(track => track.stop()); remoteStreamRef.current = null; }
@@ -972,18 +978,23 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
       window.dispatchEvent(new CustomEvent('sc-speaker-toggle', { detail: { speaker: isLoudspeaker } }));
     } catch { /* ignore */ }
 
-    // 2. Web Audio API 20x Loudspeaker Boost vs Normal Speaker
+    // 2. Web Audio API: Normal Speaker = 0.65 (soft), Loudspeaker = 25.0 (20x boost)
     if (remoteAudioCtxRef.current?.state === 'suspended') {
       await remoteAudioCtxRef.current.resume().catch(() => {});
     }
     if (remoteGainNodeRef.current) {
-      remoteGainNodeRef.current.gain.value = isLoudspeaker ? 25.0 : 1.5;
+      remoteGainNodeRef.current.gain.value = isLoudspeaker ? 25.0 : 0.65;
     }
 
-    // 3. Single unmuted <audio> element + setSinkId + MediaSession so hardware volume buttons work in both modes
+    // 3. Keep silent WebRTC stream keeper muted if Web Audio pipeline is active (zero echo)
     if (remoteAudioRef.current) {
-      remoteAudioRef.current.muted = false;
-      remoteAudioRef.current.volume = 1.0;
+      if (remoteGainNodeRef.current) {
+        remoteAudioRef.current.muted = true;
+        remoteAudioRef.current.volume = 0;
+      } else {
+        remoteAudioRef.current.muted = false;
+        remoteAudioRef.current.volume = isLoudspeaker ? 1.0 : 0.65;
+      }
       if (typeof remoteAudioRef.current.setSinkId === 'function' && navigator.mediaDevices?.enumerateDevices) {
         try {
           const devices = await navigator.mediaDevices.enumerateDevices();
@@ -1000,6 +1011,7 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
       }
     }
 
+    // Keep MediaSession active in BOTH modes so hardware side volume buttons control 0% to 100% smoothly
     if ('mediaSession' in navigator) {
       try {
         if (typeof window.MediaMetadata === 'function') {
@@ -1030,6 +1042,11 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
       remoteAudioCtxRef.current = null;
     }
     remoteGainNodeRef.current = null;
+    if (keepAliveAudioRef.current) {
+      keepAliveAudioRef.current.pause();
+      keepAliveAudioRef.current.src = '';
+      keepAliveAudioRef.current = null;
+    }
     if (remoteAudioRef.current) {
       remoteAudioRef.current.pause();
       remoteAudioRef.current.srcObject = null;
@@ -1037,13 +1054,13 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
 
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx && typeof AudioCtx.prototype.createMediaStreamDestination === 'function' && remoteAudioRef.current) {
+      if (AudioCtx) {
         const ctx = new AudioCtx();
         remoteAudioCtxRef.current = ctx;
 
         const source = ctx.createMediaStreamSource(stream);
         const gainNode = ctx.createGain();
-        gainNode.gain.value = isSpeakerOnRef.current ? 25.0 : 1.5;
+        gainNode.gain.value = isSpeakerOnRef.current ? 25.0 : 0.65;
         remoteGainNodeRef.current = gainNode;
 
         const clarityFilter = ctx.createBiquadFilter();
@@ -1059,30 +1076,41 @@ export default function PersonalChat({ embedded = false, chatTargetId = null, ch
         compressor.attack.setValueAtTime(0.003, ctx.currentTime);
         compressor.release.setValueAtTime(0.15, ctx.currentTime);
 
-        const mediaDest = ctx.createMediaStreamDestination();
         source.connect(gainNode);
         gainNode.connect(clarityFilter);
         clarityFilter.connect(compressor);
-        compressor.connect(mediaDest);
-
-        remoteAudioRef.current.srcObject = mediaDest.stream;
-        remoteAudioRef.current.muted = false;
-        remoteAudioRef.current.volume = 1.0;
-        remoteAudioRef.current.play().catch(() => {});
+        compressor.connect(ctx.destination);
         if (ctx.state === 'suspended') {
           ctx.resume().catch(() => {});
         }
+
+        // Silent WebRTC stream keeper (muted = true, volume = 0) so Chrome keeps track alive with zero echo
+        if (remoteAudioRef.current) {
+          remoteAudioRef.current.srcObject = stream;
+          remoteAudioRef.current.muted = true;
+          remoteAudioRef.current.volume = 0;
+          remoteAudioRef.current.play().catch(() => {});
+        }
+
+        // Silent keep-alive <audio> loop (volume = 0.001) so mobile hardware side volume buttons control 0-100% in BOTH modes
+        try {
+          const keepAlive = new Audio('data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA');
+          keepAlive.loop = true;
+          keepAlive.volume = 0.001;
+          keepAlive.play().catch(() => {});
+          keepAliveAudioRef.current = keepAlive;
+        } catch { /* ignore */ }
       } else if (remoteAudioRef.current) {
         remoteAudioRef.current.srcObject = stream;
         remoteAudioRef.current.muted = false;
-        remoteAudioRef.current.volume = 1.0;
+        remoteAudioRef.current.volume = isSpeakerOnRef.current ? 1.0 : 0.65;
         remoteAudioRef.current.play().catch(() => {});
       }
     } catch {
       if (remoteAudioRef.current) {
         remoteAudioRef.current.srcObject = stream;
         remoteAudioRef.current.muted = false;
-        remoteAudioRef.current.volume = 1.0;
+        remoteAudioRef.current.volume = isSpeakerOnRef.current ? 1.0 : 0.65;
         remoteAudioRef.current.play().catch(() => {});
       }
     }
