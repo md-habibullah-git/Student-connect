@@ -49,6 +49,25 @@ public class MainActivity extends BridgeActivity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void openEmailApp() {
+            runOnUiThread(() -> {
+                try {
+                    Intent emailIntent = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_EMAIL);
+                    emailIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(emailIntent);
+                } catch (Exception e) {
+                    try {
+                        Intent fallbackIntent = new Intent(Intent.ACTION_VIEW, Uri.parse("https://mail.google.com/"));
+                        fallbackIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(fallbackIntent);
+                    } catch (Exception ex) {
+                        Log.e(TAG, "openEmailApp error: " + ex.getMessage());
+                    }
+                }
+            });
+        }
     }
 
     @Override

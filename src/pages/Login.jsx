@@ -348,7 +348,14 @@ export default function Login() {
         createdAt: Date.now()
       });
 
-      const baseUrl = `${window.location.origin}${window.location.pathname}`;
+      const isLocalOrNative =
+        window.location.hostname === 'localhost' ||
+        window.location.hostname === '127.0.0.1' ||
+        window.location.protocol === 'capacitor:' ||
+        Boolean(window.AndroidAudio);
+      const baseUrl = isLocalOrNative
+        ? 'https://md-habibullah-git.github.io/Student-connect/'
+        : `${window.location.origin}${window.location.pathname}`;
       const yesUrl = `${baseUrl}#/login?action=yes&sid=${encodeURIComponent(sid)}&email=${encodeURIComponent(normalizedEmail)}`;
       const noUrl = `${baseUrl}#/login?action=no&sid=${encodeURIComponent(sid)}&email=${encodeURIComponent(normalizedEmail)}`;
 
@@ -664,6 +671,10 @@ export default function Login() {
             <button
               type="button"
               onClick={() => {
+                if (window.AndroidAudio?.openEmailApp) {
+                  window.AndroidAudio.openEmailApp();
+                  return;
+                }
                 const ua = navigator.userAgent || '';
                 const isAndroid = /Android/i.test(ua);
                 const isIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
