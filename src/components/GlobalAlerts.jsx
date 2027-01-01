@@ -392,9 +392,35 @@ export default function GlobalAlerts() {
   // ✅ Ringtone control
   // =====================================================
   useEffect(() => {
-    if (incomingPersonalCall || incomingGlobalCall) startRingtone();
-    else stopRingtone();
-    return () => { stopRingtone(); };
+    if (incomingPersonalCall) {
+      if (window.AndroidAudio?.showIncomingCallNotification) {
+        window.AndroidAudio.showIncomingCallNotification(
+          incomingPersonalCall.hostName || 'Student',
+          incomingPersonalCall.callType || 'audio',
+          incomingPersonalCall.roomId || '',
+          incomingPersonalCall.hostId || ''
+        );
+      } else {
+        startRingtone();
+      }
+    } else if (incomingGlobalCall) {
+      if (window.AndroidAudio?.showIncomingCallNotification) {
+        window.AndroidAudio.showIncomingCallNotification(
+          incomingGlobalCall.hostName || 'Campus Global Room',
+          incomingGlobalCall.callType || 'audio',
+          'campus_global_conference_room',
+          'global'
+        );
+      } else {
+        startRingtone();
+      }
+    } else {
+      stopRingtone();
+      window.AndroidAudio?.cancelIncomingCallNotification?.();
+    }
+    return () => {
+      stopRingtone();
+    };
   }, [incomingPersonalCall, incomingGlobalCall]);
 
   // =====================================================
@@ -617,7 +643,15 @@ export default function GlobalAlerts() {
           const onThisChatPage = otherUid && locationRef.current.pathname.startsWith(`/chat/${otherUid}/`);
           if (!onThisChatPage) {
             playMessageSound();
-            sendLocalNotification('New Message 💬', `${data.lastMessageSenderName || 'Student'}: ${data.lastMessageText || ''}`);
+            if (window.AndroidAudio?.showMessageNotification) {
+              window.AndroidAudio.showMessageNotification(
+                data.lastMessageSenderName || 'Student',
+                data.lastMessageText || 'New message',
+                otherUid || roomId
+              );
+            } else {
+              sendLocalNotification('New Message 💬', `${data.lastMessageSenderName || 'Student'}: ${data.lastMessageText || ''}`);
+            }
             setMessageBubbles((prev) => {
               const existing = prev.find((b) => b.roomId === roomId);
               if (existing) {
@@ -670,12 +704,24 @@ export default function GlobalAlerts() {
           const previewText = getMessagePreview(data);
 
           if (data.isCallSummary || (data.text && data.text.includes('missed'))) {
-            sendLocalNotification('Missed Group Call 🌐', 'You missed a group call');
+            if (window.AndroidAudio?.showMessageNotification) {
+              window.AndroidAudio.showMessageNotification('Missed Group Call 🌐', 'You missed a group call', 'global');
+            } else {
+              sendLocalNotification('Missed Group Call 🌐', 'You missed a group call');
+            }
           } else {
-            sendLocalNotification(
-              'Global Room 💬',
-              `${data.senderName || 'Student'}: ${previewText}`
-            );
+            if (window.AndroidAudio?.showMessageNotification) {
+              window.AndroidAudio.showMessageNotification(
+                `${data.senderName || 'Student'} (Global Room)`,
+                previewText,
+                'global'
+              );
+            } else {
+              sendLocalNotification(
+                'Global Room 💬',
+                `${data.senderName || 'Student'}: ${previewText}`
+              );
+            }
           }
 
           setMessageBubbles((prev) => {
@@ -710,7 +756,13 @@ export default function GlobalAlerts() {
       snapshot.forEach((docSnap) => {
         const data = docSnap.data();
         if (data.status === "ringing" && data.hostId !== currentUid) {
-          found = { roomId: docSnap.id, hostId: data.hostId, hostName: data.hostName, hostPhoto: data.hostPhoto };
+          found = {
+            roomId: docSnap.id,
+            hostId: data.hostId,
+            hostName: data.hostName,
+            hostPhoto: data.hostPhoto,
+            callType: data.callType || 'audio'
+          };
         }
       });
       setIncomingPersonalCall(found);
@@ -734,23 +786,57 @@ export default function GlobalAlerts() {
     return () => { window.removeEventListener('cancel-call', handleCancelCall); };
   }, []);
 
-  // Native Accept Listener
+  // Native Accept / Decline / Open Chat Listeners
   useEffect(() => {
     const handleNativeAccept = (event) => {
       console.log('📞 Native accept event received:', event.detail);
       stopRingtone();
       stopNativeRingtone();
       stopCallerTone();
-      const { roomId, callerName } = event.detail || {};
-      if (roomId && callerName) {
-        navigate(`/chat/${roomId}/${encodeURIComponent(callerName)}`, { state: { autoJoinCall: true } });
+      window.AndroidAudio?.cancelIncomingCallNotification?.();
+      const { roomId, callerId, callerName } = event.detail || {};
+      if (callerId === 'global' || roomId === 'campus_global_conference_room') {
+        navigate('/chat/global/Global-Chatroom', { state: { autoJoinCall: true } });
+      } else {
+        const targetUid = callerId || (roomId ? roomId.split('_').find(id => id !== currentUid) : '');
+        if (targetUid) {
+          navigate(`/chat/${targetUid}/${encodeURIComponent(callerName || 'Student')}`, { state: { autoJoinCall: true } });
+        }
       }
       setIncomingPersonalCall(null);
       setIncomingGlobalCall(null);
     };
+
+    const handleNativeDecline = async (event) => {
+      stopRingtone();
+      stopNativeRingtone();
+      window.AndroidAudio?.cancelIncomingCallNotification?.();
+      const { roomId } = event.detail || {};
+      if (roomId && roomId !== 'campus_global_conference_room') {
+        await updateDoc(doc(db, 'personal-connections', roomId), { status: 'ended' }).catch(() => {});
+      }
+      setIncomingPersonalCall(null);
+      setIncomingGlobalCall(null);
+    };
+
+    const handleNativeOpenChat = (event) => {
+      const { chatId, senderName } = event.detail || {};
+      if (chatId === 'global') {
+        navigate('/chat/global/Global-Chatroom');
+      } else if (chatId) {
+        navigate(`/chat/${chatId}/${encodeURIComponent(senderName || 'Student')}`);
+      }
+    };
+
     window.addEventListener('native-call-accept', handleNativeAccept);
-    return () => { window.removeEventListener('native-call-accept', handleNativeAccept); };
-  }, [navigate]);
+    window.addEventListener('native-call-decline', handleNativeDecline);
+    window.addEventListener('native-open-chat', handleNativeOpenChat);
+    return () => {
+      window.removeEventListener('native-call-accept', handleNativeAccept);
+      window.removeEventListener('native-call-decline', handleNativeDecline);
+      window.removeEventListener('native-open-chat', handleNativeOpenChat);
+    };
+  }, [navigate, currentUid]);
 
   // Global call listener
   useEffect(() => {
@@ -763,8 +849,10 @@ export default function GlobalAlerts() {
         if (data.status === "ringing" && data.hostId !== currentUid) {
           const alreadyDismissed = dismissedGlobalCalls.includes(callId);
           if (!alreadyDismissed) {
-            setIncomingGlobalCall({ hostName: data.hostName, callId });
-            sendLocalNotification('Incoming Call 📞', `${data.hostName || 'Student'} started a conference`);
+            setIncomingGlobalCall({ hostName: data.hostName, callId, callType: data.callType || 'audio' });
+            if (!window.AndroidAudio?.showIncomingCallNotification) {
+              sendLocalNotification('Incoming Call 📞', `${data.hostName || 'Student'} started a conference`);
+            }
             return;
           }
         }

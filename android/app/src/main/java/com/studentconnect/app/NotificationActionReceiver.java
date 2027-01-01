@@ -2,6 +2,7 @@
 
 package com.studentconnect.app;
 
+import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -12,16 +13,25 @@ public class NotificationActionReceiver extends BroadcastReceiver {
 
     public static final String ACTION_NOTIFICATION_DISMISSED =
         "com.studentconnect.app.NOTIFICATION_DISMISSED";
+    public static final String ACTION_DECLINE_CALL =
+        "com.studentconnect.app.ACTION_DECLINE_CALL";
 
     @Override
     public void onReceive(Context context, Intent intent) {
         String action = intent.getAction();
         Log.d(TAG, "NotificationActionReceiver action: " + action);
 
-        if (ACTION_NOTIFICATION_DISMISSED.equals(action)) {
-            // ✅ Notification swipe/dismiss হলে ringtone বন্ধ
-            Log.d(TAG, "Notification dismissed — stopping ringtone");
+        if (ACTION_NOTIFICATION_DISMISSED.equals(action) || ACTION_DECLINE_CALL.equals(action)) {
             MyFirebaseMessagingService.stopRingtoneFromOutside(context);
+            MainActivity.stopCallRingtoneFromOutside();
+            NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(MainActivity.CALL_NOTIFICATION_ID);
+            }
+            if (ACTION_DECLINE_CALL.equals(action)) {
+                String roomId = intent.getStringExtra("roomId");
+                MainActivity.dispatchDeclineToWebView(roomId);
+            }
         }
     }
 }

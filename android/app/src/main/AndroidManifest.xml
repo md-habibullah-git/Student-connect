@@ -101,6 +101,12 @@
                 android:value="Keeps app ready for incoming calls and messages" />
         </service>
 
+        <!-- Call Keep Alive Foreground Service -->
+        <service
+            android:name=".CallKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Boot Receiver -->
         <receiver
             android:name=".BootReceiver"
@@ -118,6 +124,7 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="com.studentconnect.app.NOTIFICATION_DISMISSED" />
+                <action android:name="com.studentconnect.app.ACTION_DECLINE_CALL" />
             </intent-filter>
         </receiver>
 
