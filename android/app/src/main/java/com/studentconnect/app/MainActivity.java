@@ -2,21 +2,71 @@
 
 package com.studentconnect.app;
 
+import android.content.Context;
 import android.content.Intent;
+import android.media.AudioManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
+import android.webkit.WebView;
 
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 
 public class MainActivity extends BridgeActivity {
     private static final String TAG = "MainActivity";
+
+    public class AndroidAudioInterface {
+        @JavascriptInterface
+        public void setSpeakerphoneOn(final boolean on) {
+            runOnUiThread(() -> {
+                try {
+                    AudioManager audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                    if (audioManager != null) {
+                        audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                        audioManager.setSpeakerphoneOn(on);
+                        Log.d(TAG, "AudioManager setSpeakerphoneOn: " + on);
+                    }
+                } catch (Exception e) {
+                    Log.e(TAG, "setSpeakerphoneOn error: " + e.getMessage());
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openExternalBrowser(final String url) {
+            runOnUiThread(() -> {
+                try {
+                    if (url == null || url.isEmpty()) return;
+                    Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(browserIntent);
+                } catch (Exception e) {
+                    Log.e(TAG, "openExternalBrowser error: " + e.getMessage());
+                }
+            });
+        }
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(RingtonePlugin.class);
         super.onCreate(savedInstanceState);
         Log.d(TAG, "MainActivity onCreate");
+
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            WebView webView = getBridge().getWebView();
+            webView.addJavascriptInterface(new AndroidAudioInterface(), "AndroidAudio");
+            webView.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
+                @Override
+                public void onPermissionRequest(final PermissionRequest request) {
+                    runOnUiThread(() -> request.grant(request.getResources()));
+                }
+            });
+        }
 
         startKeepAliveService();
         handleIntentExtras(getIntent());

@@ -3,6 +3,10 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { signOut } from 'firebase/auth';
 import { auth } from '../firebase';
+import { Capacitor } from '@capacitor/core';
+
+const LIVE_WEB_URL = 'https://md-habibullah-git.github.io/Student-connect/';
+const APK_DOWNLOAD_URL = 'https://github.com/md-habibullah-git/Student-connect/releases/download/v1.0.0/app-debug.apk';
 
 export default function DesktopSidebar({ isAdmin, theme, toggleTheme, onLogout }) {
   const navigate = useNavigate();
@@ -103,15 +107,32 @@ export default function DesktopSidebar({ isAdmin, theme, toggleTheme, onLogout }
           <span>{theme === 'light' ? '🌙 Dark Mode' : '☀️ Light Mode'}</span>
         </button>
 
-        <a
-          href="https://github.com/md-habibullah-git/Student-connect/releases/download/v1.0.0/app-debug.apk"
-          target="_blank"
-          rel="noreferrer"
-          className="desktop-sidebar-btn"
-          style={{ ...itemStyle, textDecoration: 'none', color: '#2e7d32' }}
-        >
-          <span>📥 Download Android APK</span>
-        </a>
+        {(Capacitor.isNativePlatform() || (typeof window !== 'undefined' && Boolean(window.AndroidAudio))) ? (
+          <button
+            type="button"
+            className="desktop-sidebar-btn"
+            style={{ ...itemStyle, color: '#2e7d32' }}
+            onClick={() => {
+              if (window.AndroidAudio?.openExternalBrowser) {
+                window.AndroidAudio.openExternalBrowser(LIVE_WEB_URL);
+              } else {
+                window.open(LIVE_WEB_URL, '_system');
+              }
+            }}
+          >
+            <span>🌐 Open Web Version</span>
+          </button>
+        ) : (
+          <a
+            href={APK_DOWNLOAD_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="desktop-sidebar-btn"
+            style={{ ...itemStyle, textDecoration: 'none', color: '#2e7d32' }}
+          >
+            <span>📥 Download Android APK</span>
+          </a>
+        )}
 
         <div style={{ borderTop: '1px solid var(--fb-divider)', margin: '6px 0' }} />
 

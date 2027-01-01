@@ -4,6 +4,10 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { signOut } from 'firebase/auth'; 
 import { auth, db, getCurrentUid } from '../firebase'; 
 import { collection, query, where, onSnapshot } from 'firebase/firestore';
+import { Capacitor } from '@capacitor/core';
+
+const LIVE_WEB_URL = 'https://md-habibullah-git.github.io/Student-connect/';
+const APK_DOWNLOAD_URL = 'https://github.com/md-habibullah-git/Student-connect/releases/download/v1.0.0/app-debug.apk';
 
 export default function Navbar({ isAdmin, theme, toggleTheme, onLogout }) { 
   const [isSearchOpen, setIsSearchOpen] = useState(false); 
@@ -17,6 +21,15 @@ export default function Navbar({ isAdmin, theme, toggleTheme, onLogout }) {
   const pathnameRef = useRef(location.pathname);
 
   const currentUid = getCurrentUid();
+  const isNativeApp = Capacitor.isNativePlatform() || (typeof window !== 'undefined' && Boolean(window.AndroidAudio));
+  const openExternalWeb = (e) => {
+    e.preventDefault();
+    if (window.AndroidAudio?.openExternalBrowser) {
+      window.AndroidAudio.openExternalBrowser(LIVE_WEB_URL);
+    } else {
+      window.open(LIVE_WEB_URL, '_system');
+    }
+  };
 
   useEffect(() => {
     pathnameRef.current = location.pathname;
@@ -274,27 +287,50 @@ export default function Navbar({ isAdmin, theme, toggleTheme, onLogout }) {
             +
           </button>
 
-          {/* APK download pill */}
-          <a
-            href="https://github.com/md-habibullah-git/Student-connect/releases/download/v1.0.0/app-debug.apk"
-            target="_blank"
-            rel="noreferrer"
-            style={{
-              backgroundColor: '#2e7d32',
-              color: '#ffffff',
-              padding: '4px 8px',
-              borderRadius: '12px',
-              textDecoration: 'none',
-              fontWeight: 'bold',
-              fontSize: '11px',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '3px'
-            }}
-            title="Download Android APK"
-          >
-            📥 APK
-          </a>
+          {/* APK download pill (or Web pill inside native APK) */}
+          {isNativeApp ? (
+            <button
+              type="button"
+              onClick={openExternalWeb}
+              style={{
+                backgroundColor: '#2e7d32',
+                color: '#ffffff',
+                padding: '4px 8px',
+                borderRadius: '12px',
+                border: 'none',
+                cursor: 'pointer',
+                fontWeight: 'bold',
+                fontSize: '11px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '3px'
+              }}
+              title="Open Web Version in Browser"
+            >
+              🌐 Web
+            </button>
+          ) : (
+            <a
+              href={APK_DOWNLOAD_URL}
+              target="_blank"
+              rel="noreferrer"
+              style={{
+                backgroundColor: '#2e7d32',
+                color: '#ffffff',
+                padding: '4px 8px',
+                borderRadius: '12px',
+                textDecoration: 'none',
+                fontWeight: 'bold',
+                fontSize: '11px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '3px'
+              }}
+              title="Download Android APK"
+            >
+              📥 APK
+            </a>
+          )}
 
           {/* 3-dots Settings Menu */}
           <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }} onClick={(e) => e.stopPropagation()}>
